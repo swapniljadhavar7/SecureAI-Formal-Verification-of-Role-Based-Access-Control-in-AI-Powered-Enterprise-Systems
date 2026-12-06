@@ -1,0 +1,19 @@
+# Compiled output (scripts/check.sh builds into build/)
+build/
+
+# C# that dafny run / dafny test / dafny build leave next to the sources
+*.cs
+*.csproj
+*.deps.json
+*.runtimeconfig.json
+*.dll
+*.pdb
+obj/
+bin/
+src/Demo
+tests/RbacTests
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
