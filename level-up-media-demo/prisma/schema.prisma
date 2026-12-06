@@ -1,0 +1,2417 @@
+// The database schema, unchanged from the full product so that no migration
+// is needed. This demo uses only part of it:
+//
+// Used: User, Campaign, CampaignPayoutTier, CampaignOffer, CampaignOfferTier,
+//   CampaignTrial, CampaignTrialTier, CampaignEnrollment, CampaignSocialLink,
+//   CampaignContentExample, LinkedAccount, Submission, ViewSnapshot, Earning,
+//   RankEvent, Notification, ActivityLog.
+//
+// Every other model belongs to a feature removed from this copy (Studio,
+// mentorship, coaching, drafts, contracts, goals, payouts, pricing, the
+// landing editor, password reset, scraping) and is never read or written.
+// The same goes for the roles marked below, and for columns those features
+// used on the models above (Campaign.requiredTier and reviewMode, the User
+// payout and mentorship columns, and so on).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- Enums ----------
+// The demo has two roles, CREATOR and ADMIN; the auth callbacks map any
+// other value to CREATOR. The rest are unused here.
+enum Role {
+  CREATOR
+  ADMIN
+  BRAND
+  AGENCY_OWNER
+  // Video editors. They have no creator workspace of their own -- the only
+  // thing they reach is the shared Studio editing queue, where they claim
+  // recorded formats from any creator. See ProductionBatch.
+  EDITOR
+  // Platform super-admin: everything ADMIN can do, plus managing other
+  // users' roles. Never assignable through the UI by anyone but an OWNER.
+  OWNER
+  // Reviews the campaigns an admin assigns them to (CampaignCoach): lets
+  // creators in, approves or rejects their videos and drafts. Never edits a
+  // campaign, its pay or anyone's payouts. Works from /coach.
+  COACH
+}
+
+enum Tier {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum Platform {
+  INSTAGRAM
+  TIKTOK
+  YOUTUBE
+  FACEBOOK
+  // Carried over from the tracker, where deals genuinely run on it. No
+  // Apify actor covers Snapchat, so a post here is always entered by hand
+  // and never auto-synced -- see SCRAPER_CONFIG, which names it explicitly
+  // rather than leaving the gap to be discovered at runtime.
+  SNAPCHAT
+}
+
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum PayModel {
+  /// Paid per thousand views, counted across every platform the video went
+  /// out on. The whole payout is performance.
+  CPM_LINEAR
+  /// A guaranteed amount per video, with view bonuses: reaching a
+  /// milestone lifts that video's value rather than adding to it, so the
+  /// video is worth the highest milestone it reached or the guarantee,
+  /// whichever is more. The campaign's minimum views still gates it.
+  BASE_ONLY
+  /// The guaranteed amount per video, plus CPM on the views on top. The
+  /// CPM takes the place of the view bonuses rather than stacking with
+  /// them -- paying both would pay for the same views twice.
+  BASE_PLUS_CPM
+}
+
+enum EnrollStatus {
+  APPLIED
+  APPROVED
+  REJECTED
+  REMOVED
+}
+
+enum SubStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  NEEDS_CHANGES
+}
+
+/// When a campaign's videos get looked at. POSTED is the original flow:
+/// clips are reviewed after they're live. BEFORE_POSTING adds a step in
+/// front of it: creators share a Drive folder of drafts and each one is
+/// approved or sent back before anything goes up. BOTH runs both.
+enum ReviewMode {
+  POSTED
+  BEFORE_POSTING
+  BOTH
+}
+
+enum DraftStatus {
+  PENDING
+  APPROVED
+  NEEDS_CHANGES
+  REJECTED
+}
+
+enum ViewSource {
+  MANUAL
+  SCREENSHOT
+  POLL
+}
+
+// Payouts and Stripe were removed from this copy. The Payout table, these
+// enums and the User payout columns stay so the existing migrations still
+// match and no database change is needed. Nothing reads or writes them.
+enum PayoutStatus {
+  PENDING
+  // Accepted by the payment provider but not yet settled into the creator's
+  // bank (Stripe transfers take days to land). Deliberately NOT a terminal
+  // state, and deliberately not FAILED -- the balance math treats anything
+  // that isn't FAILED as already issued, so money in flight can never be
+  // requested a second time.
+  IN_TRANSIT
+  PAID
+  FAILED
+}
+
+enum PayoutMethod {
+  WHOP
+  WISE
+  MANUAL
+  // Stripe Connect Express: the creator's identity/bank details live on
+  // Stripe's side (see User.stripeAccountId), so unlike the others this
+  // method has no payoutHandle to type in -- it's set by finishing Stripe's
+  // hosted onboarding, not by the settings form.
+  STRIPE
+}
+
+// Self-reported at onboarding -- buckets rather than a number because a
+// creator can estimate a range honestly but not a precise total.
+enum UgcExperience {
+  UNDER_1_MONTH
+  UNDER_3_MONTHS
+  UNDER_6_MONTHS
+  OVER_6_MONTHS
+}
+
+enum ViewsGenerated {
+  UNDER_500K
+  UNDER_1M
+  UNDER_2M
+  OVER_2M
+}
+
+// What area of the product an activity belongs to -- the filter an admin
+// reaches for on the logs page. ERROR is its own kind rather than a flag on
+// the others because "show me everything that broke" is the single most
+// common question the log has to answer.
+enum ActivityKind {
+  CREATOR
+  CAMPAIGN
+  SUBMISSION
+  ACCOUNT
+  PAYOUT
+  MENTORSHIP
+  ADMIN
+  SYSTEM
+  ERROR
+}
+
+enum NotifType {
+  SUBMISSION_APPROVED
+  SUBMISSION_REJECTED
+  PAYOUT_SENT
+  MILESTONE
+  CAMPAIGN_NEW
+  REMOVED_FROM_CAMPAIGN
+  RANK_UP
+  /// An admin passed a creator's campaign trial.
+  TRIAL_PASSED
+  /// An admin ended it without continuing. Carries their reason.
+  TRIAL_ENDED
+  /// Their pay on a campaign changed, usually an offer assignment.
+  RATE_CHANGED
+  /// One of their accounts hasn't updated for a day. See lib/sync-health.ts.
+  TRACKING_STUCK
+  /// It's updating again.
+  TRACKING_FIXED
+  /// Approved on a campaign and gone quiet. See lib/posting-reminders.ts.
+  POSTING_REMINDER
+}
+
+// Creator standing, lowest first. The benchmarks that earn each rank live
+// in src/lib/rank.ts; the enum is only the ladder's order.
+enum CreatorRank {
+  ROOKIE
+  BRONZE
+  SILVER
+  GOLD
+  PLATINUM
+  DIAMOND
+  MYTHIC
+}
+
+/// The two creator subscriptions: ACCESS is brand deals, MENTORSHIP is ACCESS plus mentoring.
+enum SubscriptionTier {
+  ACCESS
+  MENTORSHIP
+}
+
+enum BillingPeriod {
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+// ---------- Users ----------
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  /// How a campaign manager reaches them quickly -- a brand chasing a
+  /// deadline does not wait for email. Self-reported and not verified, so
+  /// nothing decides anything from it; it is contact detail only.
+  phone        String?
+  passwordHash String?
+  role         Role          @default(CREATOR)
+  displayName  String
+  avatarUrl    String?
+  country      String?
+  age          Int?
+  gender       String?
+  niches       String[]
+  tier         Tier          @default(BEGINNER)
+  // Unused: payouts were removed from this copy.
+  payoutMethod PayoutMethod?
+  payoutHandle String?
+  createdAt    DateTime      @default(now())
+
+  // Creator intake, filled in on the onboarding form. Everything here is
+  // self-reported background a brand asks about before picking creators --
+  // track record, reach, and proof of work.
+  ugcExperience  UgcExperience?
+  viewsGenerated ViewsGenerated?
+  viralVideoUrls String[]
+  topAccountUrls String[]
+  portfolioUrl   String?
+  // Null means they haven't completed intake yet, which is what routes them
+  // to the form. Applies to creators who signed up before it existed, not
+  // only to new ones.
+  onboardedAt    DateTime?
+
+  // Prices this person last edited (see SubscriptionPrice.updatedBy).
+  pricesEdited SubscriptionPrice[]
+
+  // Soft-delete for a creator account -- their submissions/earnings/payout
+  // history is real financial data that has to survive, so this blocks
+  // sign-in and hides them from admin lists rather than removing the row.
+  suspendedAt DateTime?
+
+  // Stripe (unused): the Stripe integration was removed from this copy.
+  // These columns stay so the existing migrations still match.
+  stripeAccountId       String?  @unique
+  stripePayoutsEnabled  Boolean  @default(false)
+
+  accounts       LinkedAccount[]
+  showcaseVideos ShowcaseVideo[]
+  enrollments   CampaignEnrollment[]
+  submissions   Submission[]
+  earnings      Earning[]
+  payouts       Payout[]
+  notifications Notification[]
+  rankEvents    RankEvent[]
+  goals         CreatorGoal[]
+
+  // Set when this creator is also a mentee (see StudentProfile.userId).
+  // For a CREATOR this is also what unlocks Studio -- ADMIN and OWNER pass
+  // on role alone, and an EDITOR only ever reaches the editing queue.
+  studentProfile StudentProfile?
+  /// Grants a Studio workspace on top of whatever the role is. A mentee
+  /// is still a CREATOR (or an admin, or anything else) -- mentorship is
+  /// something you have, not something you are instead.
+  isMentee       Boolean        @default(false)
+  draftBatches   DraftBatch[]
+  draftReviews   DraftVideo[]  @relation("DraftReviewer")
+
+  // ---------- Studio ----------
+  // A creator's own production rhythm and workspace. Null/empty for anyone
+  // who has never opened Studio.
+
+  /// Which days are recording, scripting or chill days for this person,
+  /// keyed by JS `Date#getDay()` (0 = Sunday). An empty object means they
+  /// haven't customised it and the app falls back to a sensible default,
+  /// rather than baking one into the column.
+  weeklySchedule Json @default("{}")
+  /// Days that are ALSO edit-and-post days on top of whatever kind
+  /// weeklySchedule already makes them -- a day can be both at once, which
+  /// is why this is orthogonal rather than another ScheduleDayKind.
+  editPostDays   Int[]
+
+  /// Where this creator's raw footage lives, set by an admin, so an editor
+  /// picking up their work knows where to pull from.
+  driveFolderUrl String?
+  /// Their own handles per platform, as { PLATFORM: handle }. Only the
+  /// ones they actually filled in are present.
+  socialHandles  Json    @default("{}")
+  /// Unused: kept from the Discord integration, see below.
+  discordHandle  String?
+
+  // ---------- Discord (unused) ----------
+  // The Discord integration was removed from this copy. These columns stay
+  // so the existing migrations still match and no database change is needed.
+
+  /// The Discord snowflake, kept as a string because it outgrows a JS number.
+  discordUserId   String?   @unique
+  discordUsername String?
+  discordLinkedAt DateTime?
+  discordDms      Boolean   @default(true)
+  discordDigestSentWeek String?
+
+  monthlyIncomeGoalCents Int?
+
+  /// Track counts instead of specifics, across every deal by default.
+  ///
+  /// On, Studio stops asking for formats, hook copy, plugs, references and
+  /// editing preferences, and asks how many videos instead. The finance
+  /// and accountability screens then read "twelve recorded, seven
+  /// batched, twenty-one queued" rather than which format is where, which
+  /// is the question those screens exist to answer.
+  ///
+  /// A per-deal `Deal.countsOnly` overrides this either way; see
+  /// `resolveCountsOnly`.
+  studioCountsOnly Boolean @default(false)
+
+  /// Set when the first-login product tour is finished or dismissed, so it
+  /// never auto-starts again. Replayable from the sidebar regardless.
+  tourCompletedAt DateTime?
+
+  deals             Deal[]
+  plugs             Plug[]
+  referenceCreators ReferenceCreator[]
+  studioAccounts    StudioAccount[]
+  transcripts       Transcript[]
+  passwordResetTokens PasswordResetToken[]
+  contractSignatures  ContractSignature[]
+  discordLinkCodes  DiscordLinkCode[]
+  taskCards         TaskCard[]
+  formatPresets     FormatPreset[]
+  weeklyEarnings    WeeklyEarning[]
+  plannedVideos     PlannedVideo[]
+  weekPlans         WeekPlan[]
+  productionBatches ProductionBatch[] @relation("ProductionBatchOwner")
+  /// Work this person has claimed out of the shared editing queue. The one
+  /// place Studio's per-creator isolation is deliberately crossed.
+  claimedBatches    ProductionBatch[] @relation("ProductionBatchClaimedByEditor")
+  /// Campaigns this person coaches (role COACH). See CampaignCoach.
+  coachedCampaigns  CampaignCoach[]
+}
+
+// One row per rank a creator has reached, written the first time the
+// computed rank crosses it. Rank itself is always computed live from the
+// creator's numbers (see src/lib/rank.ts); this table remembers *when* each
+// rung was reached and whether the rank-up moment has been shown.
+/// A one-time link that lets somebody set a new password.
+///
+/// Only the hash is stored. A reset table holding usable tokens is a list
+/// of ways into every account on it -- anyone who can read the database,
+/// a backup or a log line could walk in as anybody. Hashing means the row
+/// is worthless on its own: the token exists in the link and nowhere else,
+/// so once the link is handed over, this table cannot be used to forge it.
+model PasswordResetToken {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// sha256 of the token in the link. Unique so a lookup is an index hit
+  /// rather than a scan over every outstanding token.
+  tokenHash String   @unique
+  expiresAt DateTime
+  /// Set the moment it is spent. A reset link that works twice is a link
+  /// that still works after it has been forwarded, screenshotted or left
+  /// in a chat history.
+  usedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// A one-time code that links a Discord account to this user.
+///
+/// Unused: kept from the removed Discord integration, see User.
+model DiscordLinkCode {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// sha256 of the normalised code. Unique so a redeem is one index hit.
+  codeHash  String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model RankEvent {
+  id         String      @id @default(cuid())
+  userId     String
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rank       CreatorRank
+  achievedAt DateTime    @default(now())
+  seenAt     DateTime?
+
+  @@unique([userId, rank])
+  @@index([userId, achievedAt])
+}
+
+// A creator's accepted income goal and the posting commitment the system
+// derived from it. Everything the streak holds them to is written here at
+// the moment they accept -- the rate, the videos per month, the cadence --
+// so the requirement can never quietly change underneath them. Changing
+// the goal ends this row and starts a new one.
+model CreatorGoal {
+  id                 String    @id @default(cuid())
+  userId             String
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  monthlyTargetCents Int
+  // Expected earnings per approved video when the goal was set.
+  perVideoCents      Int
+  videosPerMonth     Int
+  // Post at least one video every this-many days.
+  cadenceDays        Int
+  acceptedAt         DateTime  @default(now())
+  endedAt            DateTime?
+
+  @@index([userId, endedAt])
+}
+
+// A creator's social account, dedicated to one specific campaign -- a
+// creator active on several campaigns runs a separate account per campaign
+// (per required platform), never one shared across campaigns. The global
+// [platform, handle] uniqueness is what enforces that: the same real handle
+// can never be attached to a second campaign (or a second creator).
+model LinkedAccount {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  platform   Platform
+  handle     String
+  profileUrl String
+  verified   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  // Every linked account is polled via a per-platform Apify scraper
+  // (public data only -- no OAuth) once an admin verifies it belongs to the
+  // creator. lastSyncedAt is the cursor for "only fetch posts newer than
+  // this" on the next poll.
+  lastSyncedAt DateTime?
+
+  // Tracking health, so a stuck account is noticed instead of quietly
+  // freezing its views (and its pay). Set by the first failed sync of an
+  // outage, cleared by the next good one; problems on our side (Apify out
+  // of credit, the kill switch, a missing key) don't count. Once it has
+  // failed for a day the creator and admins are told, once per outage.
+  // See lib/sync-health.ts.
+  syncFailingSince DateTime?
+  syncFailures     Int       @default(0)
+  lastSyncError    String?
+  syncAlertedAt    DateTime?
+
+  // A creator "removing" an account soft-deletes it (stops tracking, frees
+  // the platform slot to re-link) rather than a hard delete -- Submission's
+  // FK to this table is ON DELETE RESTRICT specifically so a video with
+  // real earnings can never lose its account record out from under it. The
+  // two @@unique below are enforced as PARTIAL indexes (WHERE "removedAt"
+  // IS NULL) via raw SQL in the migration, not by Prisma's own @@unique
+  // here, since Prisma doesn't support partial unique constraints in the
+  // schema DSL -- only one active row per (platform, handle) or per
+  // (campaign, user, platform), but any number of removed ones.
+  removedAt DateTime?
+
+  submissions Submission[]
+
+  // Not @@unique -- these two are plain indexes for query speed. The real
+  // uniqueness constraint (only one *active*, i.e. non-removed, row per
+  // combination) is a partial unique index created via raw SQL in the
+  // migration, since Prisma's schema DSL can't express "WHERE removedAt IS
+  // NULL" on an @@unique.
+  @@index([platform, handle])
+  @@index([campaignId, userId, platform])
+  /// When this account started counting.
+  ///
+  /// Nothing posted before it is tracked or paid: posts that predate the
+  /// link belong to whatever the creator was doing before, and may well
+  /// have been paid already. Null means the account is still warming up
+  /// -- a new or repurposed account posts a throwaway video or two to get
+  /// its reach going, and those aren't UGC work.
+  ///
+  /// Set when the creator says they've started for real, which is also
+  /// what flips the account out of "warming up".
+  trackingStartsAt DateTime?
+}
+
+// A creator's best work, scraped from the accounts they listed at onboarding
+// rather than typed in by hand -- the view counts are real numbers pulled
+// from the platform, so the showcase can't be inflated. Rebuilt wholesale on
+// each refresh; only the top few by views are kept.
+model ShowcaseVideo {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platform     Platform
+  url          String
+  caption      String
+  thumbnailUrl String?
+  views        Int
+  likes        Int?
+  postedAt     DateTime
+  fetchedAt    DateTime @default(now())
+
+  @@index([userId, views])
+}
+
+// ---------- Campaigns ----------
+model Campaign {
+  id     String         @id @default(cuid())
+  brandName String
+  logoUrl String?
+  websiteUrl String?
+  description String
+  thumbnailUrl String?
+  status CampaignStatus @default(DRAFT)
+
+  // ---- The campaign's DEFAULT pay structure ----
+  // A creator on an offer (CampaignOffer) is paid by the offer instead;
+  // one in a trial is paid by the trial. This is the fallback for a
+  // creator with neither, and the shape every offer is a variant of.
+  // lib/pay-structure.ts owns resolving which applies.
+  payModel PayModel             @default(CPM_LINEAR)
+  /// Cents per thousand views. The bottom of the advertised CPM range.
+  cpmCents Int?
+  /// Guaranteed pay per video, for BASE_ONLY and BASE_PLUS_CPM. Cents.
+  /// The bottom of the advertised range, and the rate actually paid to a
+  /// creator who is on no offer.
+  basePayCents Int?
+
+  // ---- The top of the advertised range ----
+  // A campaign advertises "$15-$20/vid" and pays each creator the rate on
+  // the offer they were placed on. These two columns are that upper
+  // figure: what the ladder's best offer may reach. They never pay anyone
+  // by themselves. Null means the campaign advertises a single rate.
+  // `saveOffer` refuses an offer outside the range, so the figure on the
+  // card cannot disagree with what an offer actually pays.
+  basePayMaxCents Int?
+  cpmCentsMax     Int?
+
+  tiers    CampaignPayoutTier[]
+
+  /// The pay variants a creator can be placed on. Empty means every
+  /// approved creator is paid the campaign default above.
+  offers   CampaignOffer[]
+  /// Present only when this campaign runs a trial. Its absence is what
+  /// "this campaign has no trial" means -- there is no boolean to drift.
+  trial    CampaignTrial?
+  contracts CampaignContract[]
+
+  /// Who may see and apply. Null is public: any creator on the platform.
+  /// ACCESS needs a paid membership of either tier; MENTORSHIP needs the
+  /// mentorship tier. Today the only membership the data knows about is
+  /// being a mentee (StudentProfile), which counts as MENTORSHIP -- see
+  /// lib/membership.ts, the one place that rule lives.
+  requiredTier SubscriptionTier?
+
+  reviewMode ReviewMode @default(POSTED)
+
+  budgetCents         Int
+  minViewsThreshold   Int @default(1000)
+  viewLockDays        Int @default(14)
+  perVideoCapCents    Int?
+  perPlatformCapCents Int?
+  minVideosPerMonth   Int @default(10)
+  maxVideosPerMonth   Int @default(90)
+  /// How many videos a creator may post for this campaign in one day.
+  /// Null means the campaign doesn't cap the day, only the month.
+  maxPostsPerDay      Int?
+
+  // ---- Weekly shape, for the workflow planner ----
+  // The monthly figures above say how much; these say how it may be
+  // spread. Null means the campaign doesn't constrain that dimension.
+  /// Whether the monthly quota resets on the 1st or rides a moving window.
+  quotaCycle        QuotaCycle @default(CALENDAR_MONTH)
+  minVideosPerWeek  Int?
+  maxVideosPerWeek  Int?
+  /// Smallest gap the brand wants between two posts, in hours. Null means
+  /// they don't mind how bunched up a day's posts are.
+  minHoursBetweenPosts Int?
+  /// Which day this campaign's week turns over on, as JS `Date#getDay()`
+  /// (0 = Sunday). It decides which week a post counts toward, so the same
+  /// Sunday post can be a cap breach under one campaign and the first of a
+  /// fresh week under another. Deliberately per campaign rather than per
+  /// creator: the creator's own rhythm is a different thing and need not
+  /// line up with it.
+  weekStartDay      Int @default(1)
+  /// Whether re-cutting a video with a different hook counts as a new
+  /// video against the quota. When false a format is worth one video per
+  /// raw clip however many hooks it has, and the planner has to allocate
+  /// more formats to reach the number.
+  hookSwapsCountAsNew Boolean @default(true)
+
+  requiredPlatforms  Platform[]
+  requiredHashtags   String[]
+  captionRequirement String?
+  linkInBioRequired  Boolean    @default(false)
+
+  maxApplicants     Int?
+  creatorsWantedMin Int?
+  creatorsWantedMax Int?
+  targetLocations   String[]
+  targetAgeMin      Int?
+  targetAgeMax      Int?
+  targetNiches      String[]
+  targetGender      String?
+
+  templateUrl String?
+  tutorialUrl String?
+
+  startsAt  DateTime?
+  endsAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  enrollments     CampaignEnrollment[]
+  submissions     Submission[]
+  earnings        Earning[]
+  socialLinks     CampaignSocialLink[]
+  contentExamples CampaignContentExample[]
+  linkedAccounts  LinkedAccount[]
+  /// The Studio deals mirroring this campaign, one per approved creator.
+  deals           Deal[]
+  draftBatches    DraftBatch[]
+  /// The coaches who review this campaign. See CampaignCoach.
+  coaches         CampaignCoach[]
+}
+
+/// A coach assigned to a campaign. What scopes a COACH: they see and review
+/// only the campaigns they have a row for. An admin adds and removes these
+/// on the campaign page; removing one takes effect on the coach's next
+/// request.
+model CampaignCoach {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([campaignId, userId])
+  @@index([userId])
+}
+
+model CampaignSocialLink {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  platform   Platform
+  url        String
+}
+
+/// A reference video for creators: either a link to a public post (with
+/// the thumbnail and embed worked out from the platform's oEmbed) or a
+/// file the admin uploaded, with a poster frame grabbed in the browser.
+model CampaignContentExample {
+  id           String      @id @default(cuid())
+  campaignId   String
+  campaign     Campaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  kind         ExampleKind @default(LINK)
+  /// The post's public URL for LINK; the stored file's URL for UPLOAD.
+  url          String
+  platform     Platform?
+  title        String?
+  thumbnailUrl String?
+  /// An iframe-able player URL for LINK examples, when the platform offers one.
+  embedUrl     String?
+  sortOrder    Int         @default(0)
+}
+
+enum ExampleKind {
+  LINK
+  UPLOAD
+}
+
+// A BASE_ONLY campaign's view bonuses (non-cumulative: the highest
+// milestone reached is what the video is worth)
+model CampaignPayoutTier {
+  id          String   @id @default(cuid())
+  campaignId  String
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  minViews    Int
+  payoutCents Int
+}
+
+/// Where a creator stands in a campaign's trial.
+enum TrialState {
+  /// No trial applies: the campaign has none, or they were let in directly.
+  NONE
+  IN_TRIAL
+  /// They met the criteria. Waiting on an admin, who may still fail them.
+  PENDING_REVIEW
+  PASSED
+  FAILED
+}
+
+enum ContractKind {
+  /// Signed to start a trial. Describes the trial's pay, not the real deal.
+  TRIAL
+  /// Signed after passing, or on direct approval to a campaign.
+  STANDARD
+}
+
+/// Who owns the footage. The real contracts split both ways, so it is a
+/// choice rather than a house rule.
+enum IpOwnership {
+  /// The creator keeps copyright and licenses it to the company.
+  CREATOR_RETAINS
+  /// Everything produced belongs to the company from the moment it exists.
+  COMPANY_OWNS
+}
+
+/// Who Level Up Media is, on paper.
+///
+/// One row. Every contract names the same contracting entity, registered
+/// address and signatory, so it is written once rather than typed into
+/// each campaign -- and a change to the registered office updates every
+/// contract generated afterwards without touching a single campaign.
+///
+/// Some agencies contract on behalf of a brand (the real agreements have
+/// an agency party distinct from the brand on the videos). That is this
+/// row's job: the campaign names the brand, this names the counterparty.
+model CompanyProfile {
+  id String @id @default("default")
+
+  legalName          String
+  /// Companies-house style number, where the entity has one.
+  registrationNumber String?
+  registeredAddress  String
+  signatoryName      String
+  signatoryTitle     String
+  /// Where a creator sends formal notice.
+  noticeEmail        String
+
+  /// "the laws of England and Wales", "the State of Delaware".
+  governingLaw String
+  /// "the courts of England and Wales", "the state and federal courts of
+  /// New York, New York".
+  jurisdiction String
+
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
+
+/// A reusable set of legal terms.
+///
+/// Every field here is a clause that genuinely differs between real
+/// creator agreements, and nothing here is commercial: pay, platforms and
+/// volume live on the campaign and fill themselves in. An admin writes a
+/// template once and picks it per campaign.
+///
+/// Structured rather than prose so the terms are answerable later --
+/// "which creators owe us ninety-day retention" is a query, not a read of
+/// forty PDFs. `extraClauses` is the escape hatch for anything genuinely
+/// one-off.
+model ContractTemplate {
+  id   String @id @default(cuid())
+  name String
+
+  /// The set a campaign generates from when nobody picks one. At most one
+  /// template is the default; setting a new one clears the old. Without it
+  /// a campaign going live has nothing to write a contract from, and the
+  /// creators on it see nothing to sign.
+  isDefault Boolean @default(false)
+
+  // ---- Rights ----
+  ipOwnership        IpOwnership @default(CREATOR_RETAINS)
+  /// An exclusive licence stops the creator licensing the same video on.
+  licenceExclusive   Boolean     @default(false)
+  /// How long the company may use the content. Null is perpetual.
+  licenceMonths      Int?
+  /// Repurposing the video as paid advertising.
+  paidAdsAllowed     Boolean     @default(true)
+  /// Running ads from the creator's own handle (whitelisting, spark ads).
+  whitelistingAllowed Boolean    @default(false)
+  /// Using the creator's name, face and voice as they appear in the video.
+  likenessAllowed    Boolean     @default(true)
+  /// Prohibits training models on the creator's likeness. One real
+  /// agreement carves this out explicitly and it survives termination.
+  aiTrainingProhibited Boolean   @default(true)
+
+  // ---- Obligations ----
+  /// How long a posted video must stay up.
+  retentionDays      Int @default(90)
+  /// How quickly a video must come down when the company asks.
+  takedownHours      Int @default(48)
+  /// Months after the end during which competitor work is barred. Null is
+  /// no exclusivity at all, which is what the lighter agreements say.
+  exclusivityMonths  Int?
+  /// Months during which the creator may not go direct to the brand.
+  nonCircumventionMonths Int?
+  /// Months confidentiality lasts after the end. Null is indefinite.
+  confidentialityMonths  Int?
+
+  // ---- Boilerplate that still varies ----
+  minimumAge            Int @default(18)
+  terminationNoticeDays Int @default(7)
+  disputeNegotiationDays Int @default(14)
+
+  /// Anything this model cannot express, as markdown appended to the body.
+  extraClauses String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contracts CampaignContract[]
+}
+
+/// One pay variant on a campaign, so two creators doing the same work can
+/// be paid differently.
+///
+/// The usual difference is a dollar amount -- $15/vid against $20/vid, or
+/// one CPM against another -- so an offer carries a whole pay structure
+/// rather than a multiplier. `rank` orders them for humans: 1 is the best
+/// offer on the campaign. The label is free text ("A", "B", "Founding
+/// creator") because the ladder is a business decision, not a schema one.
+model CampaignOffer {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  label String
+  /// 1 is the highest offer. Unique per campaign so the ladder has no ties.
+  rank  Int
+
+  payModel     PayModel @default(CPM_LINEAR)
+  cpmCents     Int?
+  basePayCents Int?
+  /// View bonuses for this offer. Empty means it inherits the campaign's
+  /// tiers, so an offer that only changes the base pay needs no copies.
+  tiers        CampaignOfferTier[]
+
+  /// Hidden from assignment without deleting it, so historic enrollments
+  /// and signed contracts keep pointing at something real.
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  enrollments CampaignEnrollment[]
+  contracts   CampaignContract[]
+
+  @@unique([campaignId, rank])
+  @@index([campaignId])
+}
+
+model CampaignOfferTier {
+  id          String        @id @default(cuid())
+  offerId     String
+  offer       CampaignOffer @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  minViews    Int
+  payoutCents Int
+
+  @@index([offerId])
+}
+
+/// A campaign's trial: the terms a creator is on before they are taken on
+/// properly. One per campaign, and its absence means the campaign has no
+/// trial at all.
+model CampaignTrial {
+  id         String   @id @default(cuid())
+  campaignId String   @unique
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  // ---- How long the trial runs ----
+  // Either limit ends it, whichever comes first, and both are optional so
+  // a trial can be "3 videos, no deadline" or "7 days, as many as you
+  // like". With neither it runs until an admin decides.
+  /// Days from the creator starting the trial.
+  maxDays   Int?
+  /// Videos they may post under trial terms.
+  maxVideos Int?
+
+  // ---- What passing asks for ----
+  /// Videos that must be live. "One video on any platform" is 1 here.
+  requiredVideos    Int @default(1)
+  /// Views a qualifying video must reach. 0 means posting it is enough.
+  requiredViews     Int @default(0)
+  /// Platforms a trial video must be on. Empty means any one platform
+  /// counts, which is the common case.
+  requiredPlatforms Platform[]
+
+  // ---- Trial pay ----
+  // Its own structure, because trial pay is usually lower and often a
+  // different shape: a flat rate per video while the real deal is CPM.
+  payModel     PayModel @default(CPM_LINEAR)
+  cpmCents     Int?
+  basePayCents Int?
+  tiers        CampaignTrialTier[]
+
+  /// The offer a passing creator lands on. Null means the campaign
+  /// default, and an admin may override at the moment they pass someone.
+  passToOfferId String?
+
+  createdAt DateTime @default(now())
+}
+
+model CampaignTrialTier {
+  id          String        @id @default(cuid())
+  trialId     String
+  trial       CampaignTrial @relation(fields: [trialId], references: [id], onDelete: Cascade)
+  minViews    Int
+  payoutCents Int
+
+  @@index([trialId])
+}
+
+/// A contract a creator signs for a campaign.
+///
+/// Versioned and immutable once signed: changing terms means a new version,
+/// so a signature always points at the exact words agreed to. A campaign
+/// can carry several at once -- a trial contract and one per offer -- which
+/// is how "choose between multiple contracts for the same campaign" works.
+model CampaignContract {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  kind    ContractKind
+  /// The offer whose pay this contract states. Null for a trial contract,
+  /// or for one covering the campaign default.
+  offerId String?
+  offer   CampaignOffer? @relation(fields: [offerId], references: [id], onDelete: Cascade)
+
+  /// The clause set this contract was generated from. Null for one
+  /// written by hand before templates existed.
+  templateId String?
+  template   ContractTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  title String
+  /// The terms, as markdown with placeholders. lib/contract-template.ts
+  /// owns the placeholder set and fills them from the pay structure.
+  body  String
+  /// Bumped whenever the words change. A signature records the version it
+  /// was given, so an amended contract never looks already-signed.
+  version Int @default(1)
+
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  signatures ContractSignature[]
+
+  @@index([campaignId, kind])
+}
+
+/// A creator's signature on one version of one contract.
+///
+/// Holds a frozen copy of the terms summary as well as the drawn mark: the
+/// campaign's figures can change afterwards, and what matters later is what
+/// they were shown when they signed, not what the campaign says today.
+model ContractSignature {
+  id         String           @id @default(cuid())
+  contractId String
+  contract   CampaignContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// The contract version signed. With contractId it is what makes an
+  /// amended contract need signing again.
+  contractVersion Int
+
+  /// The drawn mark, as an SVG path. Vector, so it stays crisp and stays
+  /// small; a PNG data URL of the same canvas was far larger.
+  signaturePath String
+  /// Their typed name, kept beside the drawing as the legible record.
+  typedName     String
+
+  /// What the creator was shown above the signature line, frozen as JSON:
+  /// platforms, volume, the pay and the view bonuses. See
+  /// lib/contract-summary.ts.
+  termsSnapshot Json
+
+  signedAt  DateTime @default(now())
+  /// For the audit trail. Never shown to anyone but an admin.
+  ipAddress String?
+  userAgent String?
+
+  @@unique([contractId, userId, contractVersion])
+  @@index([userId])
+}
+
+// Creator <-> Campaign: the vetting gate
+model CampaignEnrollment {
+  id              String       @id @default(cuid())
+  campaignId      String
+  campaign        Campaign     @relation(fields: [campaignId], references: [id])
+  userId          String
+  user            User         @relation(fields: [userId], references: [id])
+  status          EnrollStatus @default(APPLIED)
+  appliedAt       DateTime     @default(now())
+  decidedAt       DateTime?
+  decidedByUserId String?
+  // When the creator saw the "you're in" moment. Null on a fresh approval
+  // is what makes the celebration show; set once they close it.
+  celebratedAt    DateTime?
+  /// How many videos a day this creator has committed to for this
+  /// campaign -- their own number, at or below the campaign's
+  /// maxPostsPerDay. Null until they choose, which is what the calendar
+  /// and the admin output view read as "no plan yet".
+  plannedPostsPerDay Int?
+  planSetAt          DateTime?
+
+  /// The last "you haven't posted" nudge, and how many went out in the
+  /// current quiet spell. A new post starts a fresh spell. See
+  /// lib/posting-reminders.ts.
+  postReminderAt    DateTime?
+  postReminderCount Int       @default(0)
+
+  // ---- Which pay this creator is on ----
+  /// The offer they were placed on. Null means the campaign default.
+  /// Two creators on one campaign can hold different offers; that is the
+  /// whole point of the model.
+  offerId String?
+  offer   CampaignOffer? @relation(fields: [offerId], references: [id], onDelete: SetNull)
+
+  // ---- Trial ----
+  // NONE on a campaign with no trial, and on a creator let in directly.
+  // A trial is never passed by hitting the numbers alone: reaching them
+  // moves the creator to PENDING_REVIEW and an admin decides. See
+  // lib/trial.ts for the rule and why it is not automatic.
+  trialState           TrialState @default(NONE)
+  trialStartedAt       DateTime?
+  trialEndsAt          DateTime?
+  trialDecidedAt       DateTime?
+  trialDecidedByUserId String?
+  /// Why an admin failed them, shown to the creator. Null when passed.
+  trialDecisionNote    String?
+
+  @@unique([campaignId, userId])
+  @@index([offerId])
+}
+
+// ---------- Submissions & views ----------
+model Submission {
+  id              String        @id @default(cuid())
+  campaignId      String
+  campaign        Campaign      @relation(fields: [campaignId], references: [id])
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  linkedAccountId String
+  linkedAccount   LinkedAccount @relation(fields: [linkedAccountId], references: [id])
+  platform        Platform
+  postUrl         String
+  clipGroupId     String?
+  screenshotUrl   String?
+  captionUsed     String?
+  // Set only for posts discovered by the platform scraper -- it's the
+  // discriminator for "auto-tracked" (skips manual view-count entry) vs a
+  // manually submitted post (always has a screenshotUrl instead).
+  thumbnailUrl    String?
+  // Latest known like count from the scraper -- unlike views, this isn't
+  // snapshotted over time (no payout depends on it), just refreshed in
+  // place on each sync.
+  likesCount      Int?
+
+  /// The planned video this post is one platform's copy of, matched by the
+  /// marker in its caption. Several submissions share one -- that is the
+  /// point of it. Null for anything posted outside the planner, or not yet
+  /// matched to anything.
+  plannedVideoId  String?
+  plannedVideo    PlannedVideo? @relation(fields: [plannedVideoId], references: [id], onDelete: SetNull)
+
+  status            SubStatus @default(PENDING)
+  rejectionReason   String?
+  submittedAt       DateTime  @default(now())
+  reviewedAt        DateTime?
+  reviewedByUserId  String?
+
+  viewSnapshots ViewSnapshot[]
+}
+
+// Periodic readings of a submission's view count
+model ViewSnapshot {
+  id           String     @id @default(cuid())
+  submissionId String
+  submission   Submission @relation(fields: [submissionId], references: [id])
+  viewCount    Int
+  source       ViewSource @default(MANUAL)
+  capturedAt   DateTime   @default(now())
+
+  // Every read of a view count is "latest snapshot per submission" -- the
+  // payout math, the tracked-videos table, and Momentum's views-at-instant
+  // queries all walk this table newest-first per post.
+  @@index([submissionId, capturedAt])
+}
+
+// The payable amount for one unique video (a "clip": one Submission per
+// platform the campaign requires, sharing a clipGroupId) -- pay is per
+// video, not per platform, so this is keyed by clipGroupId rather than by
+// an individual Submission. viewsCounted is the sum across every platform
+// the clip is posted on; amountCents stays 0 until every required platform
+// is approved.
+model Earning {
+  id           String    @id @default(cuid())
+  clipGroupId  String    @unique
+  userId       String
+  user         User      @relation(fields: [userId], references: [id])
+  campaignId   String
+  campaign     Campaign  @relation(fields: [campaignId], references: [id])
+  viewsCounted Int       @default(0)
+  amountCents  Int       @default(0)
+
+  // The view count that actually decided amountCents, which is NOT always
+  // viewsCounted: a CPM clip is paid on the combined sum, but a tiered
+  // (retainer) clip is paid on its single best-performing platform only --
+  // 8k + 12k reaches the 10k tier, never the 20k one. Storing both means a
+  // payout can still be audited months later; storing one made it guesswork.
+  payoutViews    Int       @default(0)
+  payoutPlatform Platform?
+
+  // Which pay priced this row. The point of offers is that two creators on
+  // one campaign earn different amounts for the same work, so "what does
+  // the campaign pay" stops being enough to reconstruct a payout: the
+  // creator may have moved offer since, or passed a trial. Recorded here so
+  // a figure stays explicable months later.
+  /// The offer that priced it. Null means the campaign default.
+  paidOfferId    String?
+  /// True when this was earned on trial terms.
+  paidAsTrial    Boolean   @default(false)
+  /// The flat half and the view-driven half, before any cap. A
+  /// BASE_PLUS_CPM dispute is always about which half was wrong.
+  basePartCents     Int    @default(0)
+  variablePartCents Int    @default(0)
+  submittedAt  DateTime
+  locked       Boolean   @default(false)
+  lockedAt     DateTime?
+  computedAt   DateTime  @default(now())
+}
+
+// ---------- Payouts (unused) ----------
+// Payouts were removed from this copy; the table stays so the existing
+// migrations still match. Nothing creates rows in it.
+model Payout {
+  id          String       @id @default(cuid())
+  userId      String
+  user        User         @relation(fields: [userId], references: [id])
+  periodStart DateTime
+  periodEnd   DateTime
+  amountCents Int
+  status      PayoutStatus @default(PENDING)
+  method      PayoutMethod @default(MANUAL)
+  reference   String?
+  createdAt   DateTime     @default(now())
+  paidAt      DateTime?
+
+  // True when the creator cashed out themselves rather than an admin batch
+  // sweeping them up. Kept for the audit trail -- when a payout is disputed,
+  // "who asked for this" is the first question.
+  requestedByCreator Boolean @default(false)
+  failureReason      String?
+
+  @@index([userId, status])
+}
+
+// ---------- Activity log ----------
+// One row per thing that happened: every action a person or the system took,
+// and every unexpected failure. Actor identity is denormalized (email kept
+// alongside the id) so a log line still reads correctly after the account
+// behind it is gone -- an audit trail that loses names on deletion isn't one.
+model ActivityLog {
+  id         String       @id @default(cuid())
+  kind       ActivityKind
+  // Dotted, stable, machine-readable: "campaign.apply", "payout.send.stripe".
+  action     String
+  message    String
+  actorId    String?
+  actorEmail String?
+  targetType String?
+  targetId   String?
+  // Whatever context makes the line actionable later. For errors: the
+  // message, stack, and the inputs that were in play.
+  details    Json?
+  createdAt  DateTime     @default(now())
+
+  @@index([kind, createdAt])
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+}
+
+// ---------- Notifications ----------
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  type      NotifType
+  message   String
+  linkUrl   String?
+  read      Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  /// When the Discord bot DMed this to the user, or null if it hasn't (or
+  /// won't: they never linked Discord, or turned the DMs off). Set once.
+  discordSentAt DateTime?
+
+  @@index([discordSentAt, createdAt])
+}
+
+/// One row per tier and billing period, six in all. Each period is priced on
+/// its own -- a year is not twelve months -- and can carry a discount that
+/// switches itself off at `discountEndsAt` without being erased. Who edited
+/// it last is kept because this is what customers are charged.
+model SubscriptionPrice {
+  id                 String           @id @default(cuid())
+  tier               SubscriptionTier
+  period             BillingPeriod
+  basePriceCents     Int
+  discountEnabled    Boolean          @default(false)
+  discountPriceCents Int?
+  discountLabel      String?
+  discountEndsAt     DateTime?
+  updatedAt          DateTime         @updatedAt
+  updatedById        String?
+  updatedBy          User?            @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([tier, period])
+}
+
+// ---------- Mentorship ----------
+
+enum StudentStatus {
+  // Week 0: signed up, baseline not captured yet.
+  ONBOARDING
+  ACTIVE
+  PAUSED
+  GRADUATED
+  CHURNED
+}
+
+enum ActionableStatus {
+  ASSIGNED
+  IN_PROGRESS
+  DONE
+  DROPPED
+}
+
+/// Where a progress snapshot's numbers came from. A figure this platform
+/// measured itself is worth more than one typed from memory, and the
+/// receipt says which is which.
+enum SnapshotSource {
+  PLATFORM
+  MANUAL
+  MIXED
+}
+
+enum InterventionType {
+  COACHING_CALL
+  ACTIONABLE
+  FORMAT_SWITCH
+  SCRIPT_REVIEW
+  OTHER
+}
+
+/// A mentee on the mentorship plan. Its own record rather than a flag on
+/// User: someone can be mentored without ever being a creator here, and a
+/// creator can exist without being mentored. When they're both, `userId`
+/// links the two so tracked views and earnings fill in progress snapshots
+/// instead of being typed a second time.
+model StudentProfile {
+  id               String        @id @default(cuid())
+  userId           String?       @unique
+  user             User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  fullName         String
+  email            String        @unique
+  niche            String?
+  /// Why they're here, in their own words.
+  goal             String?
+  mentorAdminId    String?
+  status           StudentStatus @default(ONBOARDING)
+  startedAt        DateTime      @default(now())
+  endedAt          DateTime?
+  /// Admin-only. Never appears on the shareable receipt.
+  internalNotes    String?
+  /// Set when an admin publishes the receipt; cleared to revoke the link.
+  receiptToken     String?       @unique
+  /// Publish the receipt without the mentee's name, for case-study use.
+  receiptAnonymous Boolean       @default(false)
+  createdAt        DateTime      @default(now())
+
+  baseline      MenteeBaseline?
+  snapshots     ProgressSnapshot[]
+  interventions Intervention[]
+  audits        Audit[]
+  calls         CoachingReview[]
+  actionables   Actionable[]
+
+  @@index([status, startedAt])
+}
+
+/// A review of what the mentee was already doing -- the qualitative half of
+/// Week 0, and later re-assessments. `summary` is written for the mentee;
+/// `internalNotes` never leaves the dashboard.
+model Audit {
+  id                 String         @id @default(cuid())
+  studentId          String
+  student            StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  performedAt        DateTime       @default(now())
+  performedByAdminId String
+  summary            String
+  strengths          String[]
+  weaknesses         String[]
+  /// The posts that were actually looked at.
+  reviewedUrls       String[]
+  internalNotes      String?
+  createdAt          DateTime       @default(now())
+
+  @@index([studentId, performedAt])
+}
+
+/// One coaching call. Interventions of type COACHING_CALL point at this.
+model CoachingReview {
+  id            String         @id @default(cuid())
+  studentId     String
+  student       StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  heldAt        DateTime       @default(now())
+  durationMins  Int?
+  coachAdminId  String
+  topic         String
+  /// What was covered, written for the mentee.
+  summary       String?
+  internalNotes String?
+  recordingUrl  String?
+  createdAt     DateTime       @default(now())
+
+  actionables   Actionable[]
+  interventions Intervention[]
+
+  @@index([studentId, heldAt])
+}
+
+/// Something the mentee agreed to do -- assigned on a call or on its own.
+model Actionable {
+  id                String           @id @default(cuid())
+  studentId         String
+  student           StudentProfile   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  title             String
+  detail            String?
+  status            ActionableStatus @default(ASSIGNED)
+  assignedAt        DateTime         @default(now())
+  dueAt             DateTime?
+  completedAt       DateTime?
+  assignedByAdminId String
+  fromCallId        String?
+  fromCall          CoachingReview?  @relation(fields: [fromCallId], references: [id], onDelete: SetNull)
+
+  interventions Intervention[]
+
+  @@index([studentId, status])
+}
+
+/// Week 0, captured once and never edited: where the mentee actually was
+/// before anyone coached them. Every later delta is measured from here, so
+/// an editable baseline would make the whole record worthless -- there is
+/// deliberately no update path for this table anywhere in the app.
+model MenteeBaseline {
+  id                 String         @id @default(cuid())
+  studentId          String         @unique
+  student            StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  capturedAt         DateTime       @default(now())
+  capturedByAdminId  String
+  avgViewsPerVideo   Int
+  avgMonthlyViews    Int
+  monthlyIncomeCents Int?
+  followerCount      Int?
+  activeDeals        Int
+  formatQualityNotes String?
+}
+
+/// The same four numbers as the baseline, re-read on a cadence. Where this
+/// platform already tracks a figure (views, earnings) it's filled in from
+/// the mentee's own campaign data rather than typed again -- `source` says
+/// which numbers were measured and which were reported.
+model ProgressSnapshot {
+  id                 String         @id @default(cuid())
+  studentId          String
+  student            StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  snapshotDate       DateTime
+  avgViewsPerVideo   Int
+  monthlyViews       Int
+  monthlyIncomeCents Int?
+  followerCount      Int?
+  activeDeals        Int
+  source             SnapshotSource @default(MANUAL)
+  note               String?
+  capturedByAdminId  String?
+  createdAt          DateTime       @default(now())
+
+  interventions Intervention[]
+
+  @@index([studentId, snapshotDate])
+}
+
+/// One thing the mentorship did, logged at the moment it happened. The
+/// links are what turn a pile of numbers into attribution: which call, which
+/// actionable, and -- once a later snapshot shows movement -- what it moved.
+model Intervention {
+  id                 String            @id @default(cuid())
+  studentId          String
+  student            StudentProfile    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date               DateTime          @default(now())
+  type               InterventionType
+  description        String
+  linkedCallId       String?
+  linkedCall         CoachingReview?   @relation(fields: [linkedCallId], references: [id], onDelete: SetNull)
+  linkedActionableId String?
+  linkedActionable   Actionable?       @relation(fields: [linkedActionableId], references: [id], onDelete: SetNull)
+  resultSnapshotId   String?
+  resultSnapshot     ProgressSnapshot? @relation(fields: [resultSnapshotId], references: [id], onDelete: SetNull)
+  /// Filled in retroactively, once a snapshot shows movement that traces here.
+  attributedImpact   String?
+  createdByAdminId   String
+  createdAt          DateTime          @default(now())
+
+  @@index([studentId, date])
+}
+
+// ============================================================
+//  Studio -- the creator's production side
+// ============================================================
+//
+// Ported from the standalone UGC Tracker in September 2026. Where the
+// campaign half of this schema is a marketplace many people share, every
+// Studio row belongs to exactly one creator and is never visible to
+// another. The single deliberate exception is
+// ProductionBatch.claimedByEditorId, where an EDITOR reaches across into
+// another creator's queue to pick up work.
+//
+// Two conversions happened on the way in, and both are load-bearing:
+// money is Int cents like everywhere else in this schema (it arrived as
+// Float dollars), and the JSON-encoded string columns SQLite forced are
+// now real Postgres arrays.
+
+enum DealPayModel {
+  /// A flat fee per qualifying video -- the only model that projects
+  /// reliably into a daily or monthly figure.
+  PER_VIDEO
+  /// Paid per 1,000 views instead. What it earns depends on how the video
+  /// actually performs, so it's excluded from projections.
+  CPM
+  /// A base rate per video AND CPM on top. The base drives the projection;
+  /// the CPM part is upside that only resolves after posting. Two live
+  /// deals use this, which is why it isn't the two-value enum the old
+  /// tracker's schema comment described.
+  BOTH
+}
+
+enum CardSection {
+  PENDING
+  CURRENT_FOCUS
+  DONE
+}
+
+enum ProductionStage {
+  EDITING
+  AWAITING_APPROVAL
+  APPROVED
+}
+
+/// Where one planned video has got to. Mirrors ProductionStage for the
+/// middle of the journey but covers both ends of it too: a video exists
+/// from the moment it is scripted, and keeps existing after it is posted.
+enum VideoStage {
+  SCRIPTED
+  RECORDED
+  EDITING
+  APPROVED
+  /// Loaded into the platform's own scheduler and waiting for its slot.
+  ///
+  /// A step beyond APPROVED rather than a kind of it: a creator with
+  /// twenty-one videos scheduled three a day is covered for a week even
+  /// if they film nothing, which is a stronger promise than twenty-one
+  /// sitting on a drive. Nothing else has to happen for a queued video to
+  /// go out, so the shelf counts it as supply, not as work in progress.
+  QUEUED
+  POSTED
+}
+
+/// How a monthly quota's window is measured. CALENDAR_MONTH resets on the
+/// 1st; ROLLING_30 is a window that moves with the day, so there is no
+/// month boundary to sprint against.
+enum QuotaCycle {
+  CALENDAR_MONTH
+  ROLLING_30
+}
+
+/// Which days of the week a creator records, scripts, or rests. Stored
+/// against JS `Date#getDay()` (0 = Sunday).
+enum ScheduleDayKind {
+  RECORDING
+  SCRIPTING
+  CHILL
+}
+
+/// What an editor needs to cut a recorded format to spec. Confirmed once
+/// per format -- see DailyTask.editingReferenceConfirmed.
+enum HookMode {
+  EXPLICIT
+  SAME_AS_REFERENCE
+  NONE
+}
+
+enum SpeedMode {
+  MATCH_REFERENCE_BOTH
+  MATCH_SPEED_ONLY
+  ORIGINAL
+}
+
+enum MusicMode {
+  NONE
+  SAME_AS_REFERENCE
+  CUSTOM
+}
+
+/// One creator's brand deal.
+///
+/// A deal has two possible origins. With `campaignId` null it's an outside
+/// deal the creator found and manages themselves, and every term is theirs
+/// to set. With `campaignId` set it was created when they were approved
+/// into a Level Up campaign, and its terms mirror that campaign and are
+/// read-only. Everything downstream -- scripting, recording, the editing
+/// pipeline, posting -- behaves identically either way, which is the whole
+/// reason this is one model rather than two.
+model Deal {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Set only for deals backed by a campaign run here. Null means the
+  /// creator brought this one themselves.
+  campaignId String?
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  /// Unique per creator, not globally -- two creators can each run their
+  /// own deal with the same brand, on different terms.
+  name String
+
+  payModel DealPayModel @default(PER_VIDEO)
+  /// Required for PER_VIDEO and BOTH, null for CPM.
+  basePayPerVideoCents Int?
+  /// Dollars-per-1,000-views, in cents. Required for CPM and BOTH.
+  cpmRateCents Int?
+  /// Some brands cap the CPM payout per video however well it does. Null
+  /// means uncapped.
+  cpmCapPerVideoCents Int?
+
+  /// When plannedPostsPerDay was last changed. The posting calendar only
+  /// charges missed days from this point, so raising a plan never invents
+  /// a debt for days already past.
+  dailyPlanSetAt DateTime?
+  /// The most videos a day this brand allows. It belongs to the deal's
+  /// terms, like the pay rate does, and is what the brands table reports.
+  /// Null means the brand sets no cap.
+  dailyPostingLimit Int?
+  /// How many a day the creator has committed to posting here, which is a
+  /// different question: a brand allowing five a day does not mean anyone
+  /// agreed to post five. This is what the calendar projects and charges
+  /// missed days against, and the only place it is shown. Null means they
+  /// haven't chosen yet. Never above dailyPostingLimit.
+  plannedPostsPerDay Int?
+
+  platforms Platform[]
+  isActive  Boolean    @default(true)
+  notes     String?
+
+  /// Override the creator's `studioCountsOnly` for this brand alone.
+  ///
+  /// Three states on purpose. Null means "whatever I've set overall",
+  /// which is what almost every deal should stay on -- so changing the
+  /// creator-level switch actually moves them. True and false are a
+  /// deliberate exception for the one brand that needs the full format
+  /// detail, or the one that needs none of it.
+  countsOnly Boolean?
+
+  /// A hashtag or phrase this deal's posts carry, which is how posts from
+  /// a shared account are told apart without asking. Most brands require
+  /// one anyway. Matched case-insensitively against the caption.
+  postMarker String?
+  /// Pre-cropped square image stored as a data URL.
+  logoUrl   String?
+
+  /// The brand's view-bonus table, exactly as the creator pasted it, and
+  /// the rungs read out of it: [{ minViews, payoutCents }] sorted by
+  /// views, with payoutCents being the video's TOTAL worth at that rung.
+  /// Kept together so the creator can see what was understood, and
+  /// re-paste if a brand changes the deal.
+  viewBonusRaw   String?
+  viewBonusTiers Json?
+  /// "Every additional 1M views: +$2,000", when the table has one.
+  viewBonusRepeatEveryViews Int?
+  viewBonusRepeatCents      Int?
+  /// Minimum views a posted video needs before it earns the base rate.
+  /// Null means every posted video counts. A video posted to several
+  /// platforms qualifies if any one of them clears this.
+  minViewsForPay Int?
+
+  // ---- Quota and weekly shape, for the workflow planner ----
+  // The same six questions a Campaign answers, asked of a deal. A
+  // campaign-backed deal mirrors the campaign's answers and they are
+  // read-only here, exactly as the pay terms already are; an outside deal
+  // is the creator's to set. The planner then reads the Deal on one code
+  // path rather than branching on where the terms came from.
+  /// Videos owed in a month. Null means no quota -- a CPM deal, or one the
+  /// creator simply hasn't set a personal target on. Null is not zero: it
+  /// means the planner has nothing to work backwards from here.
+  requiredVideosPerMonth Int?
+  quotaCycle             QuotaCycle @default(CALENDAR_MONTH)
+  minVideosPerWeek       Int?
+  maxVideosPerWeek       Int?
+  minHoursBetweenPosts   Int?
+  /// JS `Date#getDay()`, 0 = Sunday. See Campaign.weekStartDay.
+  weekStartDay           Int        @default(1)
+  /// See Campaign.hookSwapsCountAsNew. This is the single lever that was
+  /// FormatPreset.reuseAcrossClips: one brand-level answer to "does a hook
+  /// swap make a new video", rather than the same question re-asked on
+  /// every format.
+  hookSwapsCountAsNew    Boolean    @default(true)
+  /// Days of cover to hold on top of the measured editing lag, so a slow
+  /// week doesn't empty the shelf.
+  safetyDays             Int        @default(1)
+
+  /// Last time the daily check-in was answered at all, either way -- so it
+  /// isn't asked twice in one day.
+  lastPostConfirmedAt DateTime?
+  /// How much was already deducted today as of lastPostConfirmedAt, so a
+  /// correction later the same day doesn't double-deduct. Ignored once
+  /// that timestamp rolls over to a previous day.
+  postedTodayCount Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  taskCards         TaskCard[]
+  plugs             Plug[]
+  productionBatches ProductionBatch[]
+  plannedVideos     PlannedVideo[]
+  weeklyEarnings    WeeklyEarning[]
+  formatPresets     FormatPreset[]
+  referenceCreators ReferenceCreator[]
+  posts             StudioPost[]
+  accounts          DealAccount[]
+
+  @@unique([userId, name])
+  @@index([userId])
+  @@index([campaignId])
+}
+
+/// A shared catalog of deal structures anyone can start a new deal from.
+/// Picking one prefills the form, fully editable before it's confirmed --
+/// a snapshot taken once, never a live link back to any Deal row.
+model DealTemplate {
+  id       String       @id @default(cuid())
+  name     String       @unique
+  payModel DealPayModel @default(PER_VIDEO)
+
+  basePayPerVideoCents Int?
+  cpmRateCents         Int?
+  cpmCapPerVideoCents  Int?
+  dailyPostingLimit    Int?
+  platforms            Platform[]
+  minViewsForPay       Int?
+  logoUrl              String?
+
+  /// Once an admin corrects a disparity a creator introduced, this locks.
+  /// Auto-upserts from creators saving a same-named Deal then only fill in
+  /// templates that don't exist yet, never overwrite a locked one.
+  locked Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// A reusable, labelled screen-demo or plug asset for one deal. Created
+/// once and reused across many formats, so `createdAt` doubles as "first
+/// used" and the UI can show how long it's been in rotation.
+model Plug {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId String
+  deal   Deal   @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  label String
+
+  /// Once any format's take with this plug is confirmed recorded this
+  /// flips permanently true -- a plug clip is normally reused as-is, so a
+  /// new format starts pre-checked rather than asking for a take that
+  /// already exists.
+  everRecorded Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  taskPlugs TaskPlug[]
+
+  @@index([dealId])
+  @@index([userId])
+}
+
+/// Someone else's account, saved as scripting reference. Optionally tied
+/// to one deal, since which creators are worth studying is usually
+/// deal-specific rather than one global list.
+model ReferenceCreator {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId String?
+  deal   Deal?  @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  name       String
+  handle     String?
+  platform   Platform?
+  profileUrl String?
+  notes      String?
+
+  /// Last time this account's recent posts were pulled. Null means never.
+  /// Every sync costs real money at Apify, so this is what stops a page
+  /// load or an impatient click from paying for the same data twice.
+  lastSyncedAt DateTime?
+
+
+  /// An Apify run still in flight when we stopped waiting. Same reason as
+  /// StudioAccount: Apify bills for what it finds whether or not anyone is
+  /// listening, so the next pull collects this run rather than buying
+  /// another.
+  pendingRunId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  posts ReferencePost[]
+
+  @@index([dealId])
+  @@index([userId])
+}
+
+/// A creator's own social account, linked once for their whole workspace.
+///
+/// Deliberately separate from `LinkedAccount`, which is scoped to a single
+/// campaign and which payouts depend on. Loosening that to allow a null
+/// campaign would put every payout query one missed null-check away from
+/// paying the wrong thing. This model carries none of that weight: it
+/// exists so Studio can see what a creator actually posted, for deals Level
+/// Up runs and deals they found themselves alike.
+/// Which accounts a deal's posts come from.
+///
+/// A join rather than a column on the account, because the real
+/// relationship is many-to-many: one account posts for six brands, and one
+/// brand is posted to from three accounts. Modelling it as a single
+/// `dealId` forced a choice between those, and the loser was silently
+/// dropped from the deal it was also serving.
+model DealAccount {
+  dealId    String
+  deal      Deal          @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  accountId String
+  account   StudioAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+
+  @@id([dealId, accountId])
+  @@index([accountId])
+}
+
+model StudioAccount {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  platform Platform
+  /// Stored without the leading @.
+  handle   String
+
+  /// Which deals this account posts for. A creator's main account serves
+  /// several brands at once, so this is a list rather than one id -- and
+  /// "dedicated to one deal", which is what lets a post skip every other
+  /// question, is simply this list having one entry in it.
+  deals DealAccount[]
+
+  /// When this account's posts started counting as paid work. Null means it
+  /// is still warming up -- a new account posts a throwaway video or two to
+  /// get its reach moving, and no brand pays for those. Nothing posted
+  /// before this moment is stored against a deal. The creator sets it,
+  /// because no scraper can tell a warm-up video from a real one.
+  ///
+  /// Lives on the account rather than the deal on purpose: the same account
+  /// posts for several brands, and it warms up once, not once per brand.
+  trackingStartsAt DateTime?
+
+  /// Last time posts were pulled. Null means never. Every pull costs real
+  /// money at Apify, so this is what stops a page load paying twice.
+  lastSyncedAt DateTime?
+
+
+  /// An Apify run that was still queued or running when we stopped waiting
+  /// on it. Apify keeps working on it regardless and bills for what it
+  /// finds, so the next check collects this run rather than starting -- and
+  /// paying for -- a second one. Cleared once the run reaches an outcome.
+  pendingRunId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  posts StudioPost[]
+
+  @@unique([userId, platform, handle])
+  @@index([userId])
+}
+
+/// A post found on one of a creator's own accounts.
+///
+/// This is what replaced the daily posting check-in. Asking someone to
+/// confirm they posted, and how many times, was a worse instrument than
+/// looking: it relied on memory, it was answered days late or not at all,
+/// and the whole point of the count was to check projections against
+/// reality. A number typed from memory cannot do that.
+///
+/// `dealId` is null until the creator says which deal the post was for.
+/// Nothing guesses -- one account posts for several brands, and a wrong
+/// attribution would quietly corrupt both deals' figures.
+model StudioPost {
+  id        String        @id @default(cuid())
+  accountId String
+  account   StudioAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  externalId   String
+  url          String
+  caption      String
+
+  /// The planned video this is one platform's copy of. Several posts share
+  /// one. Null for anything posted outside the planner, or unmatched.
+  plannedVideoId String?
+  plannedVideo   PlannedVideo? @relation(fields: [plannedVideoId], references: [id], onDelete: SetNull)
+  postedAt     DateTime
+  thumbnailUrl String?
+  views        Int
+  likes        Int?
+
+  /// Which deal this counted toward. Null means not yet attributed.
+  dealId String?
+  deal   Deal?   @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @updatedAt
+
+  @@unique([accountId, externalId])
+  @@index([accountId, postedAt])
+  @@index([dealId])
+}
+
+/// One post by an account a creator studies for reference.
+///
+/// Deliberately not a Submission: nobody is paid for these and they are
+/// nobody's work here. They exist so "what is this person posting, and is
+/// it working" is a question you can answer without leaving the app.
+///
+/// Views are refreshed in place rather than snapshotted over time the way
+/// a tracked Submission is -- no payout depends on them, so the history
+/// would cost storage and Apify credits to buy nothing.
+model ReferencePost {
+  id                 String           @id @default(cuid())
+  referenceCreatorId String
+  referenceCreator   ReferenceCreator @relation(fields: [referenceCreatorId], references: [id], onDelete: Cascade)
+
+  /// The platform's own id, which is what makes a re-sync an update rather
+  /// than a duplicate.
+  externalId   String
+  url          String
+  caption      String
+  postedAt     DateTime
+  thumbnailUrl String?
+  views        Int
+  likes        Int?
+
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @updatedAt
+
+  @@unique([referenceCreatorId, externalId])
+  @@index([referenceCreatorId, postedAt])
+}
+
+/// A draggable pile of tasks for one deal, living in one section of the
+/// daily board. Several cards can share a deal -- "do now" work in
+/// CURRENT_FOCUS and "do later" in PENDING -- so the card, not the deal,
+/// is the unit that gets dragged.
+model TaskCard {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId String?
+  deal   Deal?  @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  section  CardSection @default(PENDING)
+  position Float
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tasks DailyTask[]
+
+  @@index([dealId])
+  @@index([section])
+  @@index([userId])
+}
+
+model DailyTask {
+  id     String   @id @default(cuid())
+  cardId String
+  card   TaskCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  name        String
+  isDone      Boolean @default(false)
+  isImportant Boolean @default(false)
+  position    Float
+
+  /// A format task is one scripted recipe -- a label plus its planned
+  /// clips, hooks and plugs -- waiting to be recorded. Checking it off
+  /// asks for a recording confirmation with editable actuals rather than a
+  /// plain "done?", and confirming sends the format's videos to editing. The fields
+  /// below only mean anything when this is true.
+  isFormatTask Boolean @default(false)
+  formatLabel  String?
+
+  plannedRawClips Int?
+  /// The actual hook copy, not a count -- knowing what each hook says is
+  /// the point of scripting.
+  plannedTextHooks String[]
+
+  /// The caption every video cut from this format is posted under, before
+  /// its own marker is appended. One per format rather than one per video:
+  /// eighteen variations of the same recipe say the same thing, and asking
+  /// for eighteen captions would get eighteen copies of one sentence --
+  /// which is exactly what makes a scraped post unmatchable. Null falls
+  /// back to the format's label.
+  baseCaption String?
+
+  /// True once BOTH the raw clips and every plug are done.
+  isRecorded Boolean @default(false)
+  /// True once the raw-clips step alone is confirmed. Tracked separately
+  /// because the two happen independently and in either order: clips get
+  /// shot in one sitting and plug takes often happen later.
+  rawClipsConfirmed Boolean @default(false)
+
+  actualRawClips      Int?
+  actualTextHookCount Int?
+  actualPlugCount     Int?
+
+  /// When true this format's hooks and plugs are the same across every raw
+  /// clip -- one video per clip -- rather than every hook x plug pairing
+  /// counting as its own video.
+  reuseAcrossClips Boolean @default(false)
+
+  /// Inspo clip collected during scripting, shown to the editor alongside
+  /// this format. Also what the transcript tool reads from.
+  ///
+  /// Kept as the FIRST of `referenceVideoLinks` rather than retired: a
+  /// dozen readers want one link -- the editor's checklist, the pipeline,
+  /// the transcript tool -- and making all of them handle a list to say
+  /// the same thing would be churn for its own sake.
+  referenceVideoLink String?
+  /// Every reference for this format. A format can be built from several
+  /// inspo clips, and when it is, each one usually carries its own hook --
+  /// which is why the scripting form asks for them one at a time and can
+  /// lift a hook off each.
+  referenceVideoLinks String[]
+
+  // ---- Editing reference ----
+  // Replaces the external doc editors used to check. Confirmed once per
+  // format; required alongside rawClipsConfirmed and every plug recorded
+  // before the format can finalize into the editing queue. The defaults
+  // mirror the common case, so confirming is a quick review rather than
+  // filling a form from scratch.
+  hookMode                 HookMode  @default(EXPLICIT)
+  speedMode                SpeedMode @default(MATCH_REFERENCE_BOTH)
+  musicMode                MusicMode @default(NONE)
+  /// Only meaningful when musicMode is CUSTOM.
+  customMusic              String?
+  captionFont              String    @default("Classic Capcut")
+  captionWordCount         String    @default("2-3 words per line")
+  captionPlacement         String    @default("Under the chin")
+  editingExtraInstructions String?
+  /// The gate, kept separate from the preferences above so an undo can
+  /// force a re-confirm without wiping what the creator already entered.
+  editingReferenceConfirmed Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  taskPlugs         TaskPlug[]
+  productionBatches ProductionBatch[]
+  plannedVideos     PlannedVideo[]
+
+  @@index([cardId])
+}
+
+/// Which plugs a scripted format uses, and whether a take exists for each.
+/// A format with three plugs means three separate takes, so this is the
+/// per-take checklist rather than a plain many-to-many -- "attached" and
+/// "recorded" stop being the same fact the moment recording starts.
+model TaskPlug {
+  id     String    @id @default(cuid())
+  taskId String
+  task   DailyTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  plugId String
+  plug   Plug      @relation(fields: [plugId], references: [id], onDelete: Cascade)
+
+  recorded  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([taskId, plugId])
+  @@index([taskId])
+  @@index([plugId])
+}
+
+/// One recorded batch moving through the post-recording pipeline:
+/// EDITING -> AWAITING_APPROVAL -> APPROVED. Approval is the moment
+/// the format's videos reach the shelf, using editedCount rather than
+/// recordedCount, since editing can drop outliers.
+///
+/// While in EDITING a batch is either unclaimed -- visible in every
+/// editor's shared queue -- or claimed by exactly one. There's no
+/// editor-to-creator assignment: any editor can claim any creator's
+/// waiting work, first to claim wins.
+model ProductionBatch {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation("ProductionBatchOwner", fields: [userId], references: [id], onDelete: Cascade)
+  dealId String
+  deal   Deal   @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  taskId String?
+  task   DailyTask? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  /// The format label as it read at recording time, so the batch still
+  /// makes sense if the source task is later deleted.
+  label String?
+
+  /// The variations total the formula produces -- raw clips x hooks x
+  /// plugs, or just raw clips when the format reuses across clips. This is
+  /// what gets credited to inventory on approval.
+  recordedCount Int
+  /// How many raw clips were actually shot, which is a different number.
+  /// An editor needs both: this is the footage they have, recordedCount is
+  /// how many finished videos they're expected to cut from it. Null on
+  /// batches recorded before the distinction existed.
+  rawClipsRecorded Int?
+
+  stage         ProductionStage @default(EDITING)
+  editedCount   Int?
+  editingDoneAt DateTime?
+
+  /// The claiming editor's per-format count, staged while still in
+  /// EDITING via "done with this format". Copied into editedCount and
+  /// cleared once every claimed format has one and the batch actually
+  /// advances.
+  editorConfirmedCount Int?
+
+  approvedAt DateTime?
+
+  /// Null means still waiting for an editor. Set back to null if that
+  /// editor's account is removed, so the work falls back into the shared
+  /// queue rather than being silently orphaned.
+  claimedByEditorId String?
+  claimedByEditor   User?     @relation("ProductionBatchClaimedByEditor", fields: [claimedByEditorId], references: [id], onDelete: SetNull)
+  claimedAt         DateTime?
+
+  /// Where the finished cuts live, set by the editor when they mark
+  /// editing done, so the creator can review before approving.
+  editedFilesUrl String?
+
+  plannedVideos PlannedVideo[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([dealId])
+  @@index([stage])
+  @@index([userId])
+  @@index([claimedByEditorId])
+}
+
+/// One video, from the moment it is scripted to after it is posted.
+///
+/// Inventory used to be a number -- Deal.batchRemaining, incremented on
+/// approval and decremented on posting. A number cannot answer the
+/// question the scraper asks: this post appeared on TikTok, is it the same
+/// video we already saw on Instagram, or a new one? Without an identity to
+/// attach to, the second platform looks like a second video and the shelf
+/// empties twice as fast. So each variation a format produces is a row,
+/// and a post attaches to one.
+///
+/// The join key is `marker`: a short token appended to the caption at
+/// scripting time. Matching on the caption alone would be guesswork --
+/// twenty near-identical captions a week, each one re-typed by hand and
+/// then trimmed, lower-cased or truncated by the platform. A token makes
+/// the common case exact, and `captionKey` is the fallback for a post
+/// whose marker a platform mangled.
+model PlannedVideo {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId String
+  deal   Deal   @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  /// The scripted format this is one variation of. Null once that task is
+  /// deleted -- the video outlives the recipe that produced it.
+  taskId  String?
+  task    DailyTask? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  /// The recorded batch it was shot in, once it has been.
+  batchId String?
+  batch   ProductionBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  // ---- Which variation this is, so a shoot checklist can name it ----
+  /// 1-based index of the raw clip it comes from.
+  clipIndex Int?
+  /// The hook copy, not a count -- what the creator has to say on camera.
+  textHook  String?
+  plugId    String?
+
+  /// What the creator posts, identical on every platform. The planner
+  /// builds it as the format's base caption plus the marker.
+  caption    String
+  /// The appended token. Unique per creator, which is what makes a match
+  /// a fact rather than a guess.
+  marker     String
+  /// Caption folded down for comparison -- trimmed, lower-cased,
+  /// whitespace collapsed. Only used when the marker didn't survive.
+  captionKey String
+
+  stage      VideoStage @default(SCRIPTED)
+  approvedAt DateTime?
+  /// When it was loaded into the platform's scheduler. Kept so the cover
+  /// date can be recomputed after the fact, and so un-queueing is
+  /// reversible rather than guesswork.
+  queuedAt   DateTime?
+  /// First detection on any platform. Later platforms attach to this same
+  /// row and must not move it, or one video would be counted as several.
+  postedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  submissions Submission[]
+  studioPosts StudioPost[]
+
+  @@unique([userId, marker])
+  @@index([dealId, stage])
+  @@index([userId, captionKey])
+  @@index([taskId])
+  @@index([batchId])
+}
+
+/// One week's day types, overriding the creator's standing rhythm.
+///
+/// User.weeklySchedule is the shape of a normal week. This is the week
+/// where they are away on Thursday, and it exists only for weeks actually
+/// changed -- an absent row means "the usual", which keeps a creator who
+/// never deviates from accumulating a row every seven days.
+model WeekPlan {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Local midnight of the week's first day, on the creator's own week
+  /// boundary rather than any campaign's.
+  weekStart DateTime
+  /// Day-of-week (`Date#getDay()`, 0 = Sunday) to ScheduleDayKind. Sparse:
+  /// days not named here fall back to the standing rhythm.
+  dayKinds  Json     @default("{}")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, weekStart])
+  @@index([userId])
+}
+
+/// A remembered format script for one deal. `videoType` is the broad
+/// category, `label` the specific named format under it, and the rest is
+/// the exact clips, hooks, plugs and reference used last time -- so
+/// scripting it again is confirm-and-tweak rather than retyping. Scripting
+/// a format creates or overwrites the matching row, because "use this
+/// format again" and "edit this preset" are the same action from the
+/// creator's side.
+model FormatPreset {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId String
+  deal   Deal   @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  /// One of a fixed set ("Talking head", "Reaction based", "Text overlay",
+  /// "Meme") -- a String rather than an enum because the values are
+  /// display prose with spaces in them.
+  videoType String
+  label     String
+
+  rawClips  Int      @default(0)
+  textHooks String[]
+  /// Plug ids, best-effort: one that's since been deleted is dropped when
+  /// the preset loads rather than blocking it.
+  plugIds   String[]
+
+  referenceVideoLink String?
+  /// See DailyTask.referenceVideoLinks. The singular above stays the first
+  /// of these so existing readers keep working.
+  referenceVideoLinks String[]
+  reuseAcrossClips   Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([dealId, videoType, label])
+  @@index([dealId])
+  @@index([videoType])
+  @@index([userId])
+}
+
+/// ARCHIVE, read-only. A deal's actual earnings for one Sunday-anchored
+/// week, as a coarse weekly count. Superseded first by the tracker's own
+/// per-video entry and now by Submission + ViewSnapshot, which Apify fills
+/// in without anyone typing a number. One row survives migration; nothing
+/// writes here again.
+model WeeklyEarning {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId String
+  deal   Deal   @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  /// The Sunday that starts the week, at local midnight.
+  weekStart        DateTime
+  qualifyingVideos Int
+  payPerVideoCents Int
+  amountCents      Int
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([dealId, weekStart])
+  @@index([dealId])
+  @@index([userId])
+}
+
+enum TranscriptStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+/// A video's spoken words, fetched once and kept.
+///
+/// Kept because every fetch is billed and Instagram's runs Whisper over the
+/// audio -- pasting the same reel twice must never pay twice. Keyed on the
+/// platform's own video id rather than the pasted URL, so the same video
+/// arrives at the same row however it was linked.
+model Transcript {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  platform Platform
+  /// The platform's id for the video: a YouTube id, an Instagram
+  /// shortcode, a TikTok numeric id. What the embed player is built from.
+  videoId  String
+  /// The URL as it was pasted, for the record.
+  sourceUrl String
+
+  status TranscriptStatus @default(PENDING)
+  /// The words, as plain text. Null until READY.
+  text   String?
+  /// Why it failed, in the creator's terms. Null unless FAILED.
+  error  String?
+
+  title        String?
+  thumbnailUrl String?
+  authorHandle String?
+  durationSec  Int?
+  /// What Apify charged for this one, in cents. Shown, because the creator
+  /// is paying it and an Instagram transcript costs twenty times a YouTube one.
+  costCents    Int?
+
+  /// See StudioAccount.pendingRunId: a run we stopped waiting on is
+  /// collected next time rather than bought again.
+  pendingRunId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, platform, videoId])
+  @@index([userId, createdAt])
+}
+
+/// A Google Drive folder a creator shared for review before posting. One
+/// row per (campaign, folder); re-sharing the same folder re-reads it
+/// rather than making a second batch.
+/// Whether a draft batch points at a Drive folder or a single shared file.
+enum DraftSource {
+  FOLDER
+  FILE
+}
+
+model DraftBatch {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// What this batch reads from. FOLDER lists every video inside it; FILE
+  /// is one shared video, for a creator with a single clip to show who
+  /// should not have to make a folder for it.
+  sourceKind DraftSource @default(FOLDER)
+  /// The Drive id and link of that source -- a folder or a file, per
+  /// sourceKind. Named for the folder case because that came first.
+  folderId   String
+  folderUrl  String
+  folderName String?
+  createdAt  DateTime @default(now())
+  syncedAt   DateTime @default(now())
+  videos     DraftVideo[]
+
+  @@unique([campaignId, folderId])
+  @@index([userId])
+}
+
+/// One video file inside a shared folder, and what was decided about it.
+model DraftVideo {
+  id           String      @id @default(cuid())
+  batchId      String
+  batch        DraftBatch  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  driveFileId  String
+  name         String
+  sizeBytes    BigInt?
+  durationMs   Int?
+  width        Int?
+  height       Int?
+  thumbnailUrl String?
+  /// Drive's own modified time. When it moves on a video that was sent
+  /// back, the creator has replaced the file and it goes to PENDING again.
+  driveModifiedAt DateTime
+  /// Set when the file is no longer in the folder. Kept, not deleted, so a
+  /// decision already made stays on record.
+  removedAt    DateTime?
+  status       DraftStatus @default(PENDING)
+  note         String?
+  reviewedAt   DateTime?
+  reviewedById String?
+  reviewedBy   User?       @relation("DraftReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime    @default(now())
+
+  @@unique([batchId, driveFileId])
+  @@index([status])
+}
+
+/// One section of the public landing page, in order.
+///
+/// `data` is what visitors see; `draftData` is the unpublished edit sitting
+/// on top of it, if any. Publishing copies every draft down onto its block
+/// and clears it, so a half-finished page is never live by accident.
+model LandingBlock {
+  id        String   @id @default(cuid())
+  type      String
+  position  Int
+  /// Hidden blocks keep their content and their place in the order -- this
+  /// is how a section is parked rather than deleted.
+  visible   Boolean  @default(true)
+  data      Json
+  draftData Json?
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@index([position])
+}
+
+/// A runtime switch an admin can throw without a deploy.
+///
+/// Environment variables stay the right home for a flag that belongs to
+/// an environment -- STRIPE_AUTO_PAYOUT gates money and should not be one
+/// click away from anybody. This table is for the other kind: the switch
+/// that has to move while the site is up, because the thing it controls
+/// is a paid third party that can start costing money or returning
+/// nonsense at any hour.
+///
+/// An absent row means the flag's documented default, and every default
+/// is "behave exactly as before this table existed" -- so adding a flag
+/// here changes nothing until somebody sets it.
+model AppFlag {
+  key     String  @id
+  enabled Boolean
+
+  /// Who flipped it last. The activity log holds the full history; this
+  /// is just so the admin screen can say who to ask.
+  updatedBy String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

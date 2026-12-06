@@ -1,0 +1,5 @@
+-- AlterEnum
+ALTER TYPE "NotifType" ADD VALUE 'REMOVED_FROM_CAMPAIGN';
+
+-- AlterEnum
+ALTER TYPE "Role" ADD VALUE 'OWNER';

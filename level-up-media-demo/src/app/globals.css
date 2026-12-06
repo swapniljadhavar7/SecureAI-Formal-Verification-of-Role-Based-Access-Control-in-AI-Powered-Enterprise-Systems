@@ -1,0 +1,940 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Tailwind turns every word it finds into a candidate class, and docs/ is
+   prose: a stray word there can emit a utility nothing uses. */
+@source not "../../docs";
+
+/* Kept so imported stylesheets that ask for the variant still compile.
+   The app itself writes no `dark:` utility and no `.dark` rule: there is one
+   theme, on :root below. */
+@custom-variant dark (&:is(.dark *));
+
+/* The three durations as utilities (duration-quick / -medium / -slow),
+   usable with variants like data-open:. They set the transition, any
+   keyframe animation, and the variable tw-animate-css reads. */
+@utility duration-quick {
+  --tw-duration: var(--duration-quick);
+  transition-duration: var(--duration-quick);
+  animation-duration: var(--duration-quick);
+}
+@utility duration-medium {
+  --tw-duration: var(--duration-medium);
+  transition-duration: var(--duration-medium);
+  animation-duration: var(--duration-medium);
+}
+@utility duration-slow {
+  --tw-duration: var(--duration-slow);
+  transition-duration: var(--duration-slow);
+  animation-duration: var(--duration-slow);
+}
+
+@theme inline {
+  /* ── LUM theme ────────────────────────────────────────────────────────
+     From the LUM design handoff. The steel ramp is taken off
+     the logo; steel-900 is the page ground and paper is the text on it.
+     These live beside the existing app tokens rather than replacing them:
+     the handoff applies the theme to the public surfaces first, and the
+     dashboard is a later pass. A token nobody has pointed at yet costs
+     nothing; a half-converted dashboard would cost plenty. */
+  --color-steel-100: #eef6ff;
+  --color-steel-200: #d6ebff;
+  --color-steel-300: #b5d9fd;
+  --color-steel-400: #94bce3;
+  --color-steel-500: #749dc4;
+  --color-steel-600: #597ea3;
+  --color-steel-700: #416180;
+  --color-steel-800: #2c455d;
+  --color-steel-900: #1d2d3d;
+  --color-lum-surface: #24384b;
+  --color-paper: #f2f2f3;
+
+  /* The grounds a surface can sit on, between the page and the text. */
+  --color-lum-raised: #24384b;
+  --color-lum-hover: #2c3b4a;
+
+  /* The text and line steps on the navy ground. These were tints of paper
+     mixed with transparent; the full handoff gives opaque values instead,
+     which is the better instrument -- a mixed tint changes meaning under
+     whatever it happens to sit on, so the same "secondary" read lighter on
+     a popover than on the page. The names are unchanged, so every existing
+     text-paper-secondary and border-paper-divider keeps working. */
+  --color-paper-body: #d4d6d9;
+  --color-paper-secondary: #b2b7bc;
+  --color-paper-locked: #8e959d;
+  --color-paper-divider: #3f4d5a;
+  --color-paper-rule: #2f3e4d;
+
+  /* Barlow Condensed 600 leads; Barlow carries body. */
+  --font-lum-display: var(--font-barlow-condensed);
+  --font-lum-body: var(--font-barlow);
+
+  /* Fluid, because the handoff specifies clamp() rather than breakpoints
+     -- it has to hold at 320px without a fixed width anywhere. */
+  /* The handoff says clamp(46px, 7.4vw, 96px) and also says the H1 is
+     three lines. Those disagree above ~1000px: its own hero grid is
+     auto-fit with a 420px floor, so a wide viewport splits into two ~556px
+     columns and "Get paid on views." cannot hold one line at 96px. The
+     reference screenshots were taken below that split, single-column,
+     where it does. Three lines is the visible requirement, so the ceiling
+     comes down to the size that keeps them. */
+  --text-lum-h1: clamp(46px, 7.4vw, 76px);
+  --text-lum-h1--line-height: 0.98;
+  --text-lum-h2: clamp(32px, 4.4vw, 52px);
+  --text-lum-h2--line-height: 1.02;
+  --text-lum-h3: clamp(24px, 2.2vw, 26px);
+  --text-lum-h3--line-height: 1.15;
+  --text-lum-h3--letter-spacing: 0.025em;
+  --text-lum-numeral: clamp(44px, 5vw, 56px);
+  --text-lum-numeral--line-height: 1;
+  --text-lum-eyebrow: 0.8125rem;
+  --text-lum-eyebrow--line-height: 1.2;
+  --text-lum-eyebrow--letter-spacing: 0.1em;
+  --text-lum-eyebrow--font-weight: 600;
+
+  /* The handoff's own easing and range, kept separate from the app's three
+     durations so neither drifts into the other. */
+  --ease-lum: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  /* Barlow carries body; Barlow Condensed leads. Geist stays as the mono
+     face -- the handoff names no monospace, and code and ids still need
+     one. */
+  --font-sans: var(--font-barlow);
+  --font-mono: var(--font-geist-mono);
+  /* Two faces, two jobs: Bricolage for words that lead a screen, Geist for
+     everything that is read as data. Numerals stay in Geist even at hero
+     size -- its figures are tabular and the product is mostly numbers. */
+  --font-display: var(--font-barlow-condensed);
+  --font-heading: var(--font-display);
+
+  /* ------------------------------------------------------------------
+     EVERYTHING BELOW IS 25% LARGER THAN THE ORIGINAL HANDOFF.
+
+     Written as `calc(<original> * 1.25)` rather than the multiplied-out
+     number, so the figure the design was drawn at stays readable and the
+     whole ramp can be re-scaled by editing the multipliers. Nothing else
+     in the file needs to change: every line-height here and in Tailwind's
+     own ramp is a unitless ratio, so leading grows with the size on its
+     own, and the spacing grid is untouched -- this makes the words bigger,
+     not the layout.
+
+     Tailwind's own `text-xs` through `text-9xl` are redefined too, further
+     down. They have to be: `text-sm` and `text-xs` carry over a thousand
+     uses between them, so scaling only the h-ramp would have moved the
+     headings and left all the body copy behind.
+
+     The landing page's display ramp (--text-lum-*, above) is deliberately
+     NOT scaled. Its h1 ceiling was brought down to the largest size that
+     still holds the hero's three lines at the point its grid splits into
+     two columns; 25% more would put it back above that and re-break the
+     thing the comment up there records fixing. The landing page's body
+     copy uses the Tailwind sizes, so it grows with everything else.
+     ------------------------------------------------------------------ */
+
+  /* The type scale. Six steps, each with its own leading and tracking so a
+     size is never picked freehand. h1 is reserved for the one thing on a
+     screen someone would screenshot. */
+  --text-h1: calc(4rem * 1.25);
+  --text-h1--line-height: 1;
+  --text-h1--letter-spacing: -0.03em;
+  --text-h1--font-weight: 600;
+  --text-h2: calc(2.625rem * 1.25);
+  --text-h2--line-height: 1.1;
+  --text-h2--letter-spacing: -0.025em;
+  --text-h2--font-weight: 600;
+  --text-h3: calc(2rem * 1.25);
+  --text-h3--line-height: 1.15;
+  --text-h3--letter-spacing: -0.02em;
+  --text-h3--font-weight: 600;
+  --text-h4: calc(1.25rem * 1.25);
+  --text-h4--line-height: 1.3;
+  --text-h4--letter-spacing: -0.01em;
+  --text-h4--font-weight: 600;
+  --text-h5: calc(1rem * 1.25);
+  --text-h5--line-height: 1.4;
+  --text-h5--font-weight: 600;
+  --text-h6: calc(0.875rem * 1.25);
+  --text-h6--line-height: 1.4;
+  --text-h6--font-weight: 600;
+  --text-overline: calc(0.6875rem * 1.25);
+  --text-overline--line-height: 1.2;
+  --text-overline--letter-spacing: 0.08em;
+  --text-overline--font-weight: 500;
+
+
+  /* Tailwind's ramp, same 25%. The design system prefers text-h1..h6,
+     but text-sm and text-xs are what most of the product is actually
+     set in, so they are the sizes that decide whether the app reads
+     bigger. Only the size is overridden: Tailwind states each
+     line-height as a unitless ratio, so the leading follows. */
+  --text-xs: calc(0.75rem * 1.25);
+  --text-sm: calc(0.875rem * 1.25);
+  --text-base: calc(1rem * 1.25);
+  --text-lg: calc(1.125rem * 1.25);
+  --text-xl: calc(1.25rem * 1.25);
+  --text-2xl: calc(1.5rem * 1.25);
+  --text-3xl: calc(1.875rem * 1.25);
+  --text-4xl: calc(2.25rem * 1.25);
+  --text-5xl: calc(3rem * 1.25);
+  --text-6xl: calc(3.75rem * 1.25);
+  --text-7xl: calc(4.5rem * 1.25);
+  --text-8xl: calc(6rem * 1.25);
+  --text-9xl: calc(8rem * 1.25);
+  /* Motion. Three durations, three easings, used everywhere -- no animation
+     picks its own numbers. quick: a control answering a pointer. medium: a
+     surface arriving or leaving. slow: the one payoff moment on a screen. */
+  --duration-quick: 150ms;
+  --duration-medium: 300ms;
+  --duration-slow: 500ms;
+  --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-quart: cubic-bezier(0.64, 0, 0.78, 0);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+
+  /* Three shadow depths, one per layer: something that sits on the page,
+     something that floats over it, something that takes it over. Nothing
+     else gets a shadow. */
+  --shadow-card: var(--elevation-card);
+  --shadow-dropdown: var(--elevation-dropdown);
+  --shadow-modal: var(--elevation-modal);
+
+  /* The brand hue as a ramp. The primary is step 500; tints and shades come
+     from here rather than from the primary at an opacity. */
+  --color-brand-50: var(--brand-50);
+  --color-brand-100: var(--brand-100);
+  --color-brand-200: var(--brand-200);
+  --color-brand-300: var(--brand-300);
+  --color-brand-400: var(--brand-400);
+  --color-brand-500: var(--brand-500);
+  --color-brand-600: var(--brand-600);
+  --color-brand-700: var(--brand-700);
+  --color-brand-800: var(--brand-800);
+  --color-brand-900: var(--brand-900);
+  --color-brand-950: var(--brand-950);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success-foreground: var(--success-foreground);
+  --color-success: var(--success);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning: var(--warning);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* One theme, one block. There is deliberately no `.dark` block: `.dark` is
+   on <html> only when the viewer's OS asks for dark (ThemeProvider takes it
+   off otherwise), so every value that differed under it reached light-OS
+   viewers as its light twin -- near-white fills under near-white text. The
+   handoff's instruction is the whole rule: these values on :root, `.dark`
+   identical (decisions.md, "One theme"). */
+:root {
+  /* The brand ramp, in steel. It was the pre-LUM indigo, whose dark steps
+     were saturated royal blues the handoff has no place for. Each step now
+     takes the handoff colour nearest its dark lightness, which is the steel
+     step of the same number turned over (700 -> steel-400 ... 950 ->
+     steel-100). The tints below the ground have no steel to go to, and on
+     this ground a tint reads as lifted, not sunk: 50 and 100 take the
+     raised fill, 200 the hover fill. 600, 800, 900 and 950 have no users. */
+  --brand-50: #24384b;
+  --brand-100: #24384b;
+  --brand-200: #2c3b4a;
+  --brand-300: #416180;
+  --brand-400: #597ea3;
+  --brand-500: #749dc4;
+  --brand-600: #749dc4;
+  --brand-700: #94bce3;
+  --brand-800: #b5d9fd;
+  --brand-900: #d6ebff;
+  --brand-950: #eef6ff;
+
+  /* ── LUM semantic mapping ─────────────────────────────────────────────
+     The app is already token-driven: components say bg-card, text-muted-
+     foreground, border-border. So the theme changes by changing what those
+     mean, not by editing hundreds of files.
+
+     One theme, not two. The handoff gives a single locked navy ground and
+     no light values, and inventing a light palette would be inventing
+     design rather than implementing it -- so this one block serves every
+     viewer and the app is navy either way.
+
+     --card is the page ground rather than a lighter fill, because a LUM
+     card is a transparent line drawing: the border does the drawing. Only
+     things that genuinely float -- popovers, dropdowns, dialogs -- get the
+     raised surface, or you would see the page through them. */
+  --background: #1d2d3d;
+  --foreground: #f2f2f3;
+  /* A LUM card is a transparent line drawing: the border draws it and the
+     card adds no fill. Transparent rather than the ground's own navy, so
+     a card nested on a popover shows the popover instead of punching a
+     page-coloured hole in it. */
+  --card: transparent;
+  --card-foreground: #f2f2f3;
+  --popover: #24384b;
+  --popover-foreground: #f2f2f3;
+  --primary: #b5d9fd;
+  --primary-foreground: #1d2d3d;
+  --secondary: transparent;
+  --secondary-foreground: #f2f2f3;
+  --muted: #24384b;
+  --muted-foreground: #b2b7bc;
+  --accent: #2c3b4a;
+  --accent-foreground: #f2f2f3;
+  /* Destructive is the only non-steel colour in the product, spent on
+     errors and destructive actions alone (handoff section 3).
+
+     Success and warning keep their names -- 79 call sites already say
+     what they mean -- but render in the steel steps the handoff assigns
+     those roles, which retires every green and amber at the token level
+     instead of across 79 edits. Both are chosen to survive being used as
+     text on the navy ground, which is how most of those call sites use
+     them: steel-600 is the handoff's "done" colour but it is explicitly
+     barred from being text on the ground, so success takes steel-400. */
+  --destructive: oklch(0.72 0.14 25);
+  --success: #94bce3;
+  --success-foreground: #1d2d3d;
+  --warning: #b5d9fd;
+  --warning-foreground: #d6ebff;
+  --border: #3f4d5a;
+  --input: #3f4d5a;
+  --ring: #b5d9fd;
+  --chart-1: #b5d9fd;
+  --chart-2: #94bce3;
+  --chart-3: #749dc4;
+  --chart-4: #597ea3;
+  --chart-5: #416180;
+  /* Square corners. The one token that re-shapes every component at once:
+     every rounded-* utility in the app is a multiple of this, so 0 squares
+     all 453 of them without touching a file. The handoff softens exactly
+     two things by 4px -- buttons and inputs -- and they ask for
+     --radius-control by name rather than reopening the global scale. */
+  --radius: 0rem;
+  --radius-control: 0.25rem;
+  --sidebar: #1d2d3d;
+  --sidebar-foreground: #f2f2f3;
+  --sidebar-primary: #b5d9fd;
+  --sidebar-primary-foreground: #1d2d3d;
+  --sidebar-accent: #2c3b4a;
+  --sidebar-accent-foreground: #f2f2f3;
+  --sidebar-border: #3f4d5a;
+  --sidebar-ring: #b5d9fd;
+  /* No shadows: a LUM surface is a hairline, not a lift. */
+  --elevation-card: 0 0 0 1px #3f4d5a;
+  --elevation-dropdown: 0 0 0 1px #3f4d5a;
+  --elevation-modal: 0 0 0 1px #3f4d5a;
+
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+    /* A phone is read at arm's length with a thumb on it. iOS's own body
+       size is 17px; desktop density is the wrong target to shrink to.
+       Everything here is in rem -- type and spacing both -- so the whole
+       scale grows with this one number below the desktop breakpoint. */
+    font-size: 17px;
+  }
+  @media (min-width: 768px) {
+    html {
+      font-size: 16px;
+    }
+  }
+  /* Headings take the display face; sizes come from the scale (text-h1 to
+     text-h6), never from the element. Barlow Condensed is drawn to be set
+     in caps, and the handoff sets every heading that way, so the case is
+     a property of the face rather than something each heading remembers
+     to ask for. h4 and .font-display are left in their own case: h4 is
+     used for sub-headings inside prose, and .font-display is worn by
+     figures and names that are not headings at all. */
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+  h1, h2, h3 {
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+  /* Every column of digits lines up -- the product is mostly numbers. */
+  table, .tabular, .font-display {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+  /* The default scrollbar is a light-theme object and reads as a seam on
+     the navy ground. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-paper-divider) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--color-paper-divider);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--color-paper-locked);
+    background-clip: content-box;
+  }
+  ::selection {
+    background: var(--color-steel-300);
+    color: var(--color-steel-900);
+  }
+  /* One keyboard focus treatment for everything that can be reached by
+     keyboard, so no control is ever left without one. Components that draw
+     their own ring (buttons, inputs) opt out by setting outline-none. */
+  :where(a, button, [role="button"], input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+  /* Uppercase labels are always tracked. */
+  .text-overline {
+    text-transform: uppercase;
+  }
+  /* One switch for the whole product. Animations are decoration here --
+     nothing in the app conveys state through motion alone -- so removing
+     them costs no information. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer utilities {
+  /* Fade-and-rise entrance for a page's main content wrapper. Ends on
+     transform: none rather than translateY(0) so a fixed overlay rendered
+     inside it (a celebration) isn't trapped in a transformed box. */
+  .page-in {
+    animation: enter-fade-up var(--duration-medium) var(--ease-out-quart) backwards;
+  }
+
+  /* Apply to a grid/list container to cascade the entrance across its
+     direct children instead of popping in all at once. Delay is capped
+     at 6 items so long lists (leaderboard, big grids) still settle fast. */
+  .stagger-in > * {
+    animation: enter-fade-up var(--duration-medium) var(--ease-out-quart) backwards;
+  }
+  .stagger-in > *:nth-child(2) {
+    animation-delay: 40ms;
+  }
+  .stagger-in > *:nth-child(3) {
+    animation-delay: 80ms;
+  }
+  .stagger-in > *:nth-child(4) {
+    animation-delay: 120ms;
+  }
+  .stagger-in > *:nth-child(5) {
+    animation-delay: 160ms;
+  }
+  .stagger-in > *:nth-child(n + 6) {
+    animation-delay: 200ms;
+  }
+
+  /* Self-drawing SVG line, e.g. a cumulative (monotonic) chart series.
+     1000px comfortably covers this chart's ~800px worst-case path
+     length (viewBox width + height, since the line never backtracks). */
+  .chart-line-draw {
+    stroke-dasharray: 1000;
+    stroke-dashoffset: 1000;
+    animation: chart-draw var(--duration-slow) var(--ease-out-quart) 0.1s forwards;
+  }
+}
+
+/* ── Registration marks ───────────────────────────────────────────────
+   The theme's signature: four small "+" crosses straddling an element's
+   corners, the way a print layout marks where a plate lines up.
+
+   Drawn as eight gradient layers on one pseudo-element rather than as four
+   child spans. Children would have to survive every context a marked
+   element lives in -- a flex row that would space them, a grid that would
+   place them, a Base UI component that takes a render prop instead of
+   children, a button whose label is its only child -- and would need
+   hiding from assistive tech four times over. A background draws on the
+   box itself, so any element can wear the marks by adding one class.
+
+   The box is inset -6px so the 11px marks straddle the border, and the
+   colour is fixed rather than currentColor: the marks fall outside the
+   element, on the page ground, so they take the ground's text colour and
+   not the element's -- a primary button's navy label would be invisible
+   out there. */
+.lum-marks {
+  position: relative;
+}
+.lum-marks::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked)),
+    linear-gradient(var(--color-paper-locked), var(--color-paper-locked));
+  background-size:
+    1px 11px, 11px 1px,
+    1px 11px, 11px 1px,
+    1px 11px, 11px 1px,
+    1px 11px, 11px 1px;
+  background-position:
+    left 5px top 0, left 0 top 5px,
+    right 5px top 0, right 0 top 5px,
+    left 5px bottom 0, left 0 bottom 5px,
+    right 5px bottom 0, right 0 bottom 5px;
+  background-repeat: no-repeat;
+}
+/* For a marked element too small to carry them -- the marks straddle the
+   corners, so on a 32px control they reach into whatever sits beside it. */
+.lum-marks-off::after {
+  content: none;
+}
+
+/* The Momentum arc fills from its left endpoint on mount. The keyframe's
+   `from` is the empty dash pattern; `to` is whatever the element declares,
+   so one rule serves every score. */
+.momentum-arc-fill {
+  animation: arc-fill var(--duration-slow) var(--ease-out-quart) both;
+}
+
+@keyframes arc-fill {
+  from {
+    stroke-dasharray: var(--arc-hidden);
+  }
+}
+
+/* Self-drawing line for a path with pathLength="1" -- works for any shape,
+   not only monotonic ones, because the dash is normalised to the path. */
+.chart-line-draw-norm {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: chart-draw var(--duration-slow) var(--ease-out-quart) 0.1s forwards;
+}
+
+/* Heatmap cells: one hue, intensity is the value. Empty cells stay visible. */
+.heat-cell {
+  background: color-mix(in oklab, var(--primary) calc(var(--heat) * 100%), var(--border));
+}
+
+/* Hatched band behind business hours on the hour-of-day heatmap. */
+.heat-band {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    color-mix(in oklab, var(--foreground) 35%, transparent) 3px 4px
+  );
+}
+
+@keyframes enter-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Scroll-triggered reveal for the landing page's read-in-order sections.
+   Driven by the scroll position itself (no observer, no JS, runs on the
+   compositor), so it can't jank on a phone; browsers without scroll-driven
+   animations simply show the content. Once an element is 30% into view
+   it's fully revealed and stays that way. */
+@supports (animation-timeline: view()) {
+  .reveal {
+    animation: reveal-up linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 30%;
+  }
+  .reveal-stagger > * {
+    animation: reveal-up linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 35%;
+  }
+}
+@keyframes reveal-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Bars grow from their baseline on first view; the transform runs on the
+   compositor, and the label sits outside the scaled box so it stays crisp. */
+.grow-x {
+  transform-origin: left center;
+  animation: grow-x var(--duration-slow) var(--ease-out-quart) backwards;
+}
+@keyframes grow-x {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: none;
+  }
+}
+
+/* A control confirming something small (the streak flame, a copied icon). */
+.pop-in {
+  animation: pop-in var(--duration-medium) var(--ease-spring) backwards;
+}
+@keyframes pop-in {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* Content-shaped loading placeholders: a slow sheen across a muted block,
+   so the page reads as "arriving" rather than broken. */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--muted);
+  border-radius: var(--radius-md);
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--foreground) 6%, transparent) 50%,
+    transparent 100%
+  );
+  animation: skeleton-sheen 1.6s var(--ease-out-quart) infinite;
+}
+@keyframes skeleton-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes chart-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Creator standing, as gold/silver/bronze. The sheen sweeps across gold only
+   -- if every tier shimmered, the top tier wouldn't read as the top tier.
+   The metals are names, not hues: the handoff has no amber or orange, so
+   each tier climbs one steel step (bronze steel-400, silver steel-300, gold
+   steel-200) and plain stays neutral. Each one's text is at least 5.6:1 on
+   its own fill. These used to be a light set with dark twins inside a
+   prefers-color-scheme query, which a light-OS viewer never got. */
+@keyframes tier-sheen {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.tier-badge {
+  --tier-sheen: rgba(255, 255, 255, 0.22);
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in oklab, var(--tier-ink) 35%, transparent);
+  background: color-mix(in oklab, var(--tier-ink) 12%, var(--background));
+  color: var(--tier-ink);
+}
+
+.tier-badge-gold {
+  --tier-ink: #d6ebff;
+}
+
+.tier-badge-silver {
+  --tier-ink: #b5d9fd;
+}
+
+.tier-badge-bronze {
+  --tier-ink: #94bce3;
+}
+
+.tier-badge-plain {
+  --tier-ink: var(--muted-foreground);
+}
+
+/* Text over a photo: a scrim from the bottom, so captions stay legible
+   without dimming the whole image. */
+.scrim-b {
+  background: linear-gradient(to top, oklch(0 0 0 / 82%) 0%, oklch(0 0 0 / 45%) 40%, transparent 75%);
+}
+
+/* The goal slider. Native range inputs style inconsistently; this gives the
+   track, thumb, hover and focus one look in both engines. */
+input[type="range"].slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 1.5rem;
+  background: transparent;
+}
+input[type="range"].slider::-webkit-slider-runnable-track {
+  height: 0.375rem;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--primary) 0 var(--slider-fill, 50%),
+    var(--muted) var(--slider-fill, 50%) 100%
+  );
+}
+input[type="range"].slider::-moz-range-track {
+  height: 0.375rem;
+  border-radius: 999px;
+  background: var(--muted);
+}
+input[type="range"].slider::-moz-range-progress {
+  height: 0.375rem;
+  border-radius: 999px;
+  background: var(--primary);
+}
+input[type="range"].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: -0.4375rem;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--primary);
+  box-shadow: var(--elevation-dropdown);
+  transition: transform 120ms ease;
+}
+input[type="range"].slider::-moz-range-thumb {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--primary);
+  box-shadow: var(--elevation-dropdown);
+}
+input[type="range"].slider:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+input[type="range"].slider:focus-visible {
+  outline: none;
+}
+input[type="range"].slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 35%, transparent);
+}
+input[type="range"].slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 35%, transparent);
+}
+
+/* Creator ranks. Each rank sets two custom properties -- its ink and the
+   gem's fill -- and the emblem, pill and hero card all read those, so a
+   rank looks the same everywhere it appears.
+
+   The ladder is told in steel, because the handoff has no amber, orange,
+   cyan or purple: each rank up raises either the ink or the gem one steel
+   step, so no two ranks share both. Inks stop at steel-400, the dimmest
+   step that holds 4.5:1 on a pill (5.9:1); fills climb steel-800 to
+   steel-500. The label always travels with the colour. These used to be a
+   light set with dark twins under `.dark`, which a light-OS viewer never
+   got -- metal inks on near-white fills, on navy. */
+.rank-rookie {
+  --rank-ink: var(--muted-foreground);
+  --rank-fill: var(--muted);
+}
+.rank-bronze {
+  --rank-ink: #94bce3;
+  --rank-fill: #2c455d;
+}
+.rank-silver {
+  --rank-ink: #b5d9fd;
+  --rank-fill: #2c455d;
+}
+.rank-gold {
+  --rank-ink: #b5d9fd;
+  --rank-fill: #416180;
+}
+.rank-platinum {
+  --rank-ink: #d6ebff;
+  --rank-fill: #416180;
+}
+.rank-diamond {
+  --rank-ink: #d6ebff;
+  --rank-fill: #597ea3;
+}
+.rank-mythic {
+  --rank-ink: #eef6ff;
+  --rank-fill: #749dc4;
+}
+
+.rank-pill {
+  color: var(--rank-ink);
+  border-color: color-mix(in oklab, var(--rank-ink) 35%, transparent);
+  background: color-mix(in oklab, var(--rank-ink) 10%, var(--background));
+}
+.rank-locked {
+  --rank-ink: var(--muted-foreground);
+  --rank-fill: transparent;
+  opacity: 0.45;
+}
+
+/* The payoff moment (rank up, campaign accepted): the card settles in,
+   the emblem lands with a little overshoot, and one ring pulses outward
+   from it and fades -- a clean beat, the way a game menu marks a level,
+   not a shower of confetti. */
+@keyframes rank-land {
+  0% {
+    transform: scale(0.4) rotate(-12deg);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12) rotate(3deg);
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+.rank-land {
+  animation: rank-land var(--duration-slow) var(--ease-spring) both;
+}
+.celebrate-card {
+  animation: celebrate-card var(--duration-slow) var(--ease-out-quart) backwards;
+}
+@keyframes celebrate-card {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.pulse-ring {
+  position: absolute;
+  border-radius: 9999px;
+  border: 2px solid var(--pulse-color, var(--primary));
+  opacity: 0;
+  pointer-events: none;
+  animation: pulse-ring 1.1s var(--ease-out-quart) var(--duration-medium) both;
+}
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+/* Sheen rides a pseudo-element so it never tints the label text. */
+.tier-badge-gold::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 35%,
+    var(--tier-sheen) 50%,
+    transparent 65%
+  );
+  background-size: 200% 100%;
+  animation: tier-sheen 3.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Every state change still happens; it just happens at once. Scroll-driven
+   reveals are switched off entirely (a near-zero duration would still tie
+   opacity to scroll position), and the skeleton sheen holds still. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  .reveal,
+  .reveal-stagger > * {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+  }
+  .skeleton::after {
+    animation: none !important;
+  }
+}
+/* The price fades and rises 4px when the billing period changes -- the
+   handoff's one piece of motion with a job: it tells you the number you
+   are looking at is a different number. */
+@keyframes lum-rise {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
