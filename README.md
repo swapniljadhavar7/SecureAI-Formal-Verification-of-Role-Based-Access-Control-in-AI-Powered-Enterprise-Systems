@@ -2,11 +2,13 @@ Formal Verification of Role-Based Access Control in Enterprise Systems
 
 Project proposal for the Software Verification course. Dear Professor, we would like to propose the project described in this repository for the Software Verification course. We would appreciate your feedback on the topic and its suitability for the course.
 
-	
-Team	TAG
-Members	Swapnil Jadhavar, Ruchika Bhamre
-Verification tool	Dafny (with the Z3 SMT solver)
-Status	Proposal stage: no code yet, the layout is is planned
+|   |   |
+|---|---|
+| Team | TAG |
+| Members | Swapnil Jadhavar, Ruchika Bhamre |
+| Verification tool | Dafny (with the Z3 SMT solver) |
+| Status | Prototype implemented: the Dafny model, tests and faulty examples (checked with `scripts/check.sh`), and a demo web application in `level-up-media-demo/` |
+
 1. Problem statement
 
 Enterprise systems give people access to sensitive resources such as files, records and services. Incorrect permission handling or role management can result in unauthorized access and security vulnerabilities.
@@ -37,13 +39,15 @@ technical documentation.
 
 Dafny is a programming language with a built-in verifier. Code and specification are written together; Dafny turns them into proof obligations and the Z3 SMT solver checks them at compile time.
 
-Dafny feature	Use in this project
-Datatypes	The system state: user-to-roles map, role-to-permissions map, conflict set
-Predicates	The access decision (CanAccess) and the validity invariant (Valid)
-requires / ensures	Contracts on every operation (assign role, revoke role, grant permission)
-Lemmas	Properties that span operations, e.g. revocation never escalates privileges
-Verifier errors	Evidence that the faulty implementations are rejected
-dafny run / dafny test	The demo application and the runtime tests
+| Dafny feature | Use in this project |
+|---|---|
+| Datatypes | The system state: user-to-roles map, role-to-permissions map, conflict set |
+| Predicates | The access decision (CanAccess) and the validity invariant (Valid) |
+| requires / ensures | Contracts on every operation (assign role, revoke role, grant permission) |
+| Lemmas | Properties that span operations, e.g. revocation never escalates privileges |
+| Verifier errors | Evidence that the faulty implementations are rejected |
+| dafny run / dafny test | The demo application and the runtime tests |
+
 6. Model at a glance
 Resources: anything that needs protection, identified by name (e.g. file:payroll, service:billing).
 Permission: an action (Read, Write, Execute, Approve) on a resource.
@@ -51,8 +55,8 @@ Roles grant sets of permissions; users hold sets of roles.
 Conflicts are pairs of roles that no single user may hold together (separation of duties), e.g. Requester and Approver: whoever submits a request must not approve it.
 Access decision: allow iff one of the user's roles grants the permission; deny otherwise.
 
-Readme
-MD
-Web search
-Memory
-Read · Software Verification Project
+7. Demo web application
+
+The folder `level-up-media-demo/` holds a cut-down copy of a real creator-campaign dashboard, used to show the same RBAC rules in a running web app. It has two roles, ADMIN and CREATOR, and one seeded account of each. Access is checked in three independent layers: the route guard, the page layouts, and each server action.
+
+Setup, the demo accounts and a walkthrough are in [level-up-media-demo/README.md](level-up-media-demo/README.md).
